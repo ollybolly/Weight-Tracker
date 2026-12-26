@@ -3,7 +3,7 @@
 A simple weight tracker for your phone. It has no advertising and no tracking, and it saves to your own Dropbox.
 
 - Record your weight each day, and your waist if you like.
-- See a smooth trend through the daily ups and downs.
+- See a smooth trend through the daily ups and downs, and a chart of your waist.
 - Set a goal, with a target date if you like, and see your weekly pace.
 - Record meals with protein, fat and carbohydrate, and see daily totals.
 - Use it without reception. It syncs when you're back online.
