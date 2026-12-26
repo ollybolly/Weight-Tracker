@@ -131,7 +131,7 @@ function home() {
   else if (g) {
     const down = g.goal < g.start, done = down ? l.t <= g.goal : l.t >= g.goal, moved = l.t - g.start;
     const left = Math.abs(l.t - g.goal);
-    let line = done ? 'Your trend has reached your goal.' : `${Math.abs(moved) < .05 ? 'No change yet' : `${k1(Math.abs(moved))} kg ${moved < 0 ? 'lost' : 'gained'}`}, ${k1(left)} kg to go.`;
+    let line = done ? 'Your trend has reached your goal.' : `${Math.abs(moved) < .05 ? 'Your trend hasn\'t changed since you started' : `Your trend is ${moved < 0 ? 'down' : 'up'} ${k1(Math.abs(moved))} kg since you started`}, with ${k1(left)} kg to go.`;
     if (!done && p && Math.abs(p) >= .1 && (p < 0) === down) {
       const days = left / Math.abs(p) * 7;
       if (days < 730) line += ` At this pace you'd get there around ${fmtDay(l.d + days, { month: 'long', year: 'numeric' })}.`;
