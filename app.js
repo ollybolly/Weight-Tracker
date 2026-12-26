@@ -29,17 +29,20 @@ async function setKV(k, v) { await open(); return mem ? void mem.set(k, v) : kv(
 async function delKV(k) { await open(); return mem ? void mem.delete(k) : kv('readwrite', s => s.delete(k)); }
 
 /* ---------- Records ----------
-   One weigh-in per day, with the date as its id. Meals have ids starting "meal-".
+   One weigh-in per day, with the date as its id. Meals have ids starting "meal-"
+   and weekly check-ins have ids starting "check-".
    One record is called "goal".
    Deleted records stay as markers so that deletions reach every device. */
 let recs = {}, demo = false;
-const DATE = /^\d{4}-\d\d-\d\d$/, MEAL = /^meal-[a-z0-9]{6,40}$/;
+const DATE = /^\d{4}-\d\d-\d\d$/, MEAL = /^meal-[a-z0-9]{6,40}$/, CHECK = /^check-\d{4}-\d\d-\d\d$/;
 const num = v => typeof v === 'number' && isFinite(v) ? v : null;
+const WENT = { yes: 'Did it', partly: 'Partly', no: 'Not this time' };
 function clean(r) {
   if (!r || typeof r.updatedAt !== 'string') return null;
   const o = { id: r.id, updatedAt: r.updatedAt };
-  if (r.deleted) return DATE.test(r.id) || MEAL.test(r.id) || r.id === 'goal' ? { ...o, deleted: true } : null;
-  if (r.id === 'goal') return num(r.start) && num(r.goal) ? { ...o, start: r.start, goal: r.goal, ...(DATE.test(r.by) ? { by: r.by } : {}) } : null;
+  if (r.deleted) return DATE.test(r.id) || MEAL.test(r.id) || CHECK.test(r.id) || r.id === 'goal' ? { ...o, deleted: true } : null;
+  if (r.id === 'goal') return num(r.start) && num(r.goal) ? { ...o, start: r.start, goal: r.goal, ...(DATE.test(r.by) ? { by: r.by } : {}), ...(DATE.test(r.keep) ? { keep: r.keep } : {}) } : null;
+  if (CHECK.test(r.id)) return typeof r.action === 'string' ? { ...o, action: r.action.slice(0, 140), ...(WENT[r.went] ? { went: r.went } : {}), ...(num(r.mins) !== null ? { mins: r.mins } : {}), ...(num(r.km) !== null ? { km: r.km } : {}), ...(num(r.vo2) ? { vo2: r.vo2 } : {}) } : null;
   if (MEAL.test(r.id)) return DATE.test(r.date) ? { ...o, date: r.date, name: String(r.name || 'Meal').slice(0, 80), p: num(r.p) || 0, f: num(r.f) || 0, c: num(r.c) || 0 } : null;
   if (!DATE.test(r.id) || !num(r.kg)) return null;
   return { ...o, kg: r.kg, ...(num(r.waist) ? { waist: r.waist } : {}) };
@@ -119,9 +122,11 @@ function home() {
     $('#demo').onclick = startDemo; $('#toSet').onclick = () => { location.hash = 'settings'; };
     return;
   }
-  const l = es.at(-1), p = pace(es);
+  const l = es.at(-1), gap = dayNo(today()) - l.d, away = gap >= 7, p = away ? null : pace(es);
+  const week = es.filter(e => e.d > dayNo(today()) - 7).length;
   let goalHtml;
-  if (g) {
+  if (g?.keep) goalHtml = keepHtml(g, l.t);
+  else if (g) {
     const down = g.goal < g.start, done = down ? l.t <= g.goal : l.t >= g.goal, moved = l.t - g.start;
     const left = Math.abs(l.t - g.goal);
     let line = done ? 'Your trend has reached your goal.' : `${Math.abs(moved) < .05 ? 'No change yet' : `${k1(Math.abs(moved))} kg ${moved < 0 ? 'lost' : 'gained'}`}, ${k1(left)} kg to go.`;
@@ -138,23 +143,25 @@ function home() {
         if (down && need > 1.05) line += ' That is quicker than the 0.5 to 1 kg a week often suggested, so a later date may suit you better.';
       }
     }
-    goalHtml = dial(g, l.t) + `<p class="pace">${line}</p><button class="text" id="goal">Change goal</button>`;
+    goalHtml = dial(g, l.t) + `<p class="pace">${line}</p>${done ? '<p class="small muted">Keeping weight off works best with its own plan. The app can watch a range of 2 kg either side of your goal and tell you early if your trend drifts out of it.</p><div class="btns"><button class="btn" id="keep">Keep it off</button><button class="btn alt" id="goal">Set a new goal</button></div>' : '<button class="text" id="goal">Change goal</button>'}`;
   } else goalHtml = '<p class="pace"></p><button class="btn alt" id="goal">Set a goal</button>';
-  const paceTxt = p === null ? 'Your weekly pace appears after about 10 days of readings.' : Math.abs(p) < .1 ? 'Holding steady over the past four weeks.' : `${p < 0 ? 'Losing' : 'Gaining'} about ${k1(Math.abs(p))} kg a week.`;
+  const paceTxt = away ? '' : p === null ? 'Your weekly pace appears after about 10 days of readings.' : Math.abs(p) < .1 ? 'Holding steady over the past four weeks.' : `${p < 0 ? 'Losing' : 'Gaining'} about ${k1(Math.abs(p))} kg a week.`;
   const fast = p !== null && p < -1.05 ? '<p class="note">This is quicker than the 0.5 to 1 kg a week often suggested. If it continues, or you aren\'t trying to lose this much, talk to your GP.</p>' : '';
   const list = es.slice().reverse(), shown = showAll ? list : list.slice(0, 7);
-  view.innerHTML = `<section class="card">
+  view.innerHTML = `${away ? `<section class="card"><h2>Welcome back</h2><p style="margin:0">Your last weigh-in was ${gap} days ago. Record today's weight and carry on from there. There's nothing to catch up on.</p></section>` : ''}<section class="card">
      <div class="now"><div><div class="muted small">${fmt(l.id)}</div><div class="big">${k1(l.kg)}<small>kg</small></div></div>
      <div class="side"><span class="muted small">Trend</span><b>${k1(l.t)} kg</b></div></div>
-     ${goalHtml}<p class="note" style="color:var(--ink)">${paceTxt}</p>${fast}</section>
-   <section class="card"><div class="seg two" role="group" aria-label="Chart shows"><button data-k="kg" aria-pressed="${measure === 'kg'}">Weight</button><button data-k="waist" aria-pressed="${measure === 'waist'}">Waist</button></div>
+     ${goalHtml}${away ? '' : `<p class="note" style="color:var(--ink)">${paceTxt} ${week} weigh-in${week === 1 ? '' : 's'} in the past 7 days.</p>`}${fast}</section>
+   ${checkCard()}
+   <section class="card"><div class="seg" role="group" aria-label="Chart shows">${Object.entries(SHOW).map(([k, m]) => `<button data-k="${k}" aria-pressed="${measure === k}">${m.name}</button>`).join('')}</div>
      <div class="seg" role="group" aria-label="Chart period">${[[30, '1 month'], [90, '3 months'], [365, '1 year'], [0, 'All']].map(([n, t]) => `<button data-r="${n}" aria-pressed="${n === range}">${t}</button>`).join('')}</div>
      <div class="read" id="read"></div><svg id="chart" height="220" role="img" aria-label="Weight over time"></svg>
      <div class="key" id="key"></div></section>
    ${foodCard()}
    <section class="card"><h2>Weigh-ins</h2><ul>${shown.map(e => `<li><button class="row" data-id="${e.id}"><span>${fmt(e.id)}</span><span class="muted small">${e.waist ? `Waist ${k1(e.waist)} cm` : ''}</span><b>${k1(e.kg)} kg</b></button></li>`).join('')}</ul>
      ${list.length > 7 ? `<button class="text" id="more">${showAll ? 'Show fewer' : `Show all ${list.length}`}</button>` : ''}</section>`;
-  $('#goal').onclick = goalForm; bindFood();
+  $('#goal').onclick = goalForm; bindFood(); $('#check').onclick = checkForm;
+  if ($('#keep')) $('#keep').onclick = async () => { await put({ ...g, keep: today() }); home(); };
   view.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { range = +b.dataset.r; view.querySelectorAll('[data-r]').forEach(x => x.setAttribute('aria-pressed', x === b)); chart(es, g); });
   view.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { measure = b.dataset.k; view.querySelectorAll('[data-k]').forEach(x => x.setAttribute('aria-pressed', x === b)); chart(es, g); });
   view.querySelectorAll('[data-id]').forEach(b => b.onclick = () => entryForm(b.dataset.id));
@@ -162,40 +169,49 @@ function home() {
   chart(es, g);
 }
 
-// The weight chart shows readings and their trend. Waist is measured less often, so its line joins the readings.
+const SHOW = {
+  kg: { name: 'Weight', unit: 'kg' },
+  waist: { name: 'Waist', unit: 'cm', key: 'Waist in cm', empty: 'Add your waist when you record your weight' },
+  km: { name: 'Running', unit: 'km', key: 'Kilometres run in the week before each check-in', empty: 'Add your running at the weekly check-in' },
+  vo2: { name: 'VO2 max', unit: 'mL/kg/min', key: 'VO2 max from your weekly check-ins', empty: 'Add your VO2 max at the weekly check-in' },
+};
+// The weight chart shows readings and their trend. The others are measured less often, so their line joins the readings.
 function chart(es, g) {
-  const waist = measure === 'waist', unit = waist ? 'cm' : 'kg';
-  if (waist) { es = es.filter(e => e.waist).map(e => ({ ...e, kg: e.waist, t: e.waist })); g = null; }
-  $('#chart').setAttribute('aria-label', waist ? 'Waist over time' : 'Weight over time');
-  $('#key').innerHTML = waist ? '<span><i style="width:18px;height:3px;background:var(--brand)"></i>Waist in cm</span>'
+  const sel = SHOW[measure], other = measure !== 'kg', unit = sel.unit;
+  if (other) {
+    const src = measure === 'waist' ? entries().map(e => [e.id, e.waist]) : checks().map(c => [c.id.slice(6), c[measure]]);
+    es = src.filter(x => num(x[1]) !== null).map(([id, v]) => ({ id, d: dayNo(id), kg: v, t: v })); g = null;
+  }
+  $('#chart').setAttribute('aria-label', `${sel.name} over time`);
+  $('#key').innerHTML = other ? '<span><i style="width:18px;height:3px;background:var(--brand)"></i>' + sel.key + '</span>'
     : `<span><i style="width:18px;height:3px;background:var(--brand)"></i>Trend</span><span><i style="width:7px;height:7px;border-radius:50%;background:var(--muted)"></i>Weigh-ins</span>${g ? '<span><i style="width:18px;border-top:2px dashed var(--needle)"></i>Goal</span>' : ''}`;
   const el = $('#chart'), W = el.clientWidth || 320, H = 220, L = 34, R = 8, T = 10, B = 24;
   el.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const none = t => { el.innerHTML = `<text x="${W / 2}" y="110" text-anchor="middle" font-size="14" fill="var(--muted)">${t}</text>`; $('#read').textContent = ''; el.onpointermove = el.onpointerdown = null; };
-  if (!es.length) return none('Add your waist when you record your weight');
+  if (!es.length) return none(sel.empty);
   const end = Math.max(es.at(-1).d, dayNo(today()));
   let from = range ? end - range : es[0].d;
   if (from > end - 7) from = end - 7;
   const p = es.filter(e => e.d >= from), read = $('#read');
-  if (!p.length) return none(waist ? 'No waist measurements in this period' : 'No weigh-ins in this period');
+  if (!p.length) return none(other ? 'Nothing recorded in this period' : 'No weigh-ins in this period');
   const vals = p.flatMap(e => [e.kg, e.t]);
   let lo = Math.min(...vals), hi = Math.max(...vals);
   // Show the goal line when it is near the readings, or on the All view.
   if (g && (range === 0 || (g.goal > lo - 4 && g.goal < hi + 4))) { lo = Math.min(lo, g.goal); hi = Math.max(hi, g.goal); }
   if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
   const st = [.5, 1, 2, 5, 10, 20, 50].find(s => (hi - lo) / s <= 5) || 100;
-  lo = Math.floor(lo / st) * st; hi = Math.ceil(hi / st) * st;
+  lo = Math.max(0, Math.floor(lo / st) * st); hi = Math.ceil(hi / st) * st;
   const X = d => L + (d - from) / (end - from) * (W - L - R), Y = v => T + (hi - v) / (hi - lo) * (H - T - B);
   let s = '';
   for (let v = lo; v <= hi + 1e-6; v += st) s += `<path d="M${L} ${Y(v)}H${W - R}" stroke="var(--line)"/><text x="${L - 7}" y="${Y(v) + 4}" text-anchor="end" font-size="12" fill="var(--muted)">${st < 1 ? v.toFixed(1) : v}</text>`;
   const long = end - from > 200;
   for (let i = 0; i < 4; i++) { const d = from + (end - from) * i / 3; s += `<text x="${X(d)}" y="${H - 5}" text-anchor="${i === 0 ? 'start' : i === 3 ? 'end' : 'middle'}" font-size="12" fill="var(--muted)">${fmtDay(Math.round(d), long ? { month: 'short', year: '2-digit' } : { day: 'numeric', month: 'short' })}</text>`; }
   if (g && g.goal >= lo && g.goal <= hi) s += `<path d="M${L} ${Y(g.goal)}H${W - R}" stroke="var(--needle)" stroke-width="2" stroke-dasharray="6 5"/>`;
-  s += p.map(e => `<circle cx="${X(e.d).toFixed(1)}" cy="${Y(e.kg).toFixed(1)}" r="${waist ? 4 : p.length > 120 ? 1.6 : 2.6}" fill="var(--${waist ? 'brand' : 'muted'})" opacity="${waist ? 1 : .6}"/>`).join('');
+  s += p.map(e => `<circle cx="${X(e.d).toFixed(1)}" cy="${Y(e.kg).toFixed(1)}" r="${other ? 4 : p.length > 120 ? 1.6 : 2.6}" fill="var(--${other ? 'brand' : 'muted'})" opacity="${other ? 1 : .6}"/>`).join('');
   s += `<path d="${p.map((e, i) => `${i ? 'L' : 'M'}${X(e.d).toFixed(1)} ${Y(e.t).toFixed(1)}`).join('')}" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><g id="cur"></g>`;
   el.innerHTML = s;
   const pick = e => {
-    read.innerHTML = `<span class="muted">${fmt(e.id)}</span><span>${k1(e.kg)} ${unit}${waist ? '' : `, trend ${k1(e.t)}`}</span>`;
+    read.innerHTML = `<span class="muted">${fmt(e.id)}</span><span>${k1(e.kg)} ${unit}${other ? '' : `, trend ${k1(e.t)}`}</span>`;
     $('#cur').innerHTML = `<circle cx="${X(e.d)}" cy="${Y(e.t)}" r="6" fill="var(--needle)" stroke="var(--card)" stroke-width="2"/>`;
   };
   pick(p.at(-1));
@@ -204,6 +220,77 @@ function chart(es, g) {
     pick(p.reduce((a, b) => Math.abs(X(b.d) - x) < Math.abs(X(a.d) - x) ? b : a));
   };
 }
+
+/* ---------- Keeping it off: a range of 2 kg either side of the goal ---------- */
+const BAND = 2;
+function keepHtml(g, t) {
+  const lo = g.goal - BAND, hi = g.goal + BAND, a = 60, b = 280, x = Math.max(12, Math.min(328, a + (t - lo) / (hi - lo) * (b - a)));
+  const txt = t > hi ? `Your trend is ${k1(t - g.goal)} kg above your goal. A small rise is easier to turn around early. Recording your meals for a few days can show what has changed, and your next check-in is a good time to choose one thing to do.`
+    : t < lo ? `Your trend is ${k1(g.goal - t)} kg below your goal. If you aren't trying to lose more, talk to your GP.`
+    : `Your trend is within your range of ${k1(lo)} to ${k1(hi)} kg.`;
+  return `<svg class="dial" viewBox="0 0 340 58" role="img" aria-label="Trend ${k1(t)} kilograms, range ${k1(lo)} to ${k1(hi)}">
+   <path d="M12 28H328" stroke="var(--line)" stroke-width="6" stroke-linecap="round"/><path d="M${a} 28H${b}" stroke="var(--brand)" stroke-width="6" stroke-linecap="round"/><path d="M170 20V36" stroke="var(--brand)" stroke-width="2"/>
+   <path d="M${x} 38V10" stroke="var(--needle)" stroke-width="3" stroke-linecap="round"/><path d="M${x - 6} 4h12l-6 9z" fill="var(--needle)"/>
+   <g font-size="13" fill="var(--muted)" text-anchor="middle"><text x="${a}" y="54">${k1(lo)}</text><text x="170" y="54">Goal ${k1(g.goal)}</text><text x="${b}" y="54">${k1(hi)}</text></g></svg>
+   <p class="pace">${txt}</p><button class="text" id="goal">Change goal</button>`;
+}
+
+/* ---------- Weekly check-in: look at the trend, then choose one small action ---------- */
+const checks = () => Object.values(recs).filter(r => CHECK.test(r.id) && !r.deleted).sort((a, b) => a.id < b.id ? -1 : 1);
+const checkDay = c => dayNo(c.id.slice(6));
+function checkCard() {
+  const cs = checks(), c = cs.at(-1), due = !c || dayNo(today()) - checkDay(c) >= 7, past = cs.slice(0, -1).reverse().slice(0, 8);
+  // How an action went is recorded at the following check-in.
+  const old = past.map((x, i) => { const after = cs[cs.length - 1 - i]; return `<li>${fmt(x.id.slice(6))}: ${esc(x.action)}${after.went ? ` <span class="muted">(${WENT[after.went].toLowerCase()})</span>` : ''}</li>`; }).join('');
+  return `<section class="card"><h2>${due ? 'Weekly check-in' : 'This week'}</h2>
+    ${due ? `<p>${c ? 'See how your week went and choose your next small step.' : 'Choose one small thing to do this week. The app asks how it went in seven days.'}</p>` : `<p class="act">${esc(c.action)}</p><p class="small muted">Next check-in ${fmtDay(checkDay(c) + 7, { weekday: 'long', day: 'numeric', month: 'long' })}</p>`}
+    ${c && !due ? ranText(c) : ''}
+    <button class="btn alt" id="check">${due ? 'Start check-in' : 'Change'}</button>
+    ${old ? `<details><summary>Past check-ins</summary><ul class="past">${old}</ul></details>` : ''}</section>`;
+}
+// Running uses roughly 4.2 kJ for each kilogram of body weight per kilometre, at almost any pace.
+function ranText(c) {
+  const l = withTrend(entries()).at(-1), bits = [];
+  if (c.km) bits.push(`ran ${k1(c.km)} km${l ? `, roughly ${(Math.round(c.km * l.t * 4.2 / 100) * 100).toLocaleString('en-AU')} kJ` : ''}`);
+  if (c.mins) bits.push(`other exercise ${c.mins} min`);
+  return bits.length ? `<p class="small">Week to ${fmt(c.id.slice(6))}: ${bits.join('; ')}.</p>` : '';
+}
+function weekText() {
+  const es = withTrend(entries()), l = es.at(-1), now = dayNo(today());
+  if (!l || now - l.d >= 7) return 'You have no weigh-ins from the past week. That\'s fine, just start again from here.';
+  const ref = es.filter(e => e.d <= l.d - 6).at(-1);
+  if (!ref || l.d - ref.d > 14) return 'There aren\'t enough readings yet to show a change in your trend.';
+  const ch = l.t - ref.t, n = l.d - ref.d;
+  return Math.abs(ch) < .1 ? `Your trend has held steady over the past ${n} days.` : `Your trend is ${ch < 0 ? 'down' : 'up'} ${k1(Math.abs(ch))} kg over the past ${n} days.`;
+}
+const IDEAS = ['Walk for 20 minutes after dinner', 'Have protein at breakfast', 'Pack lunch on work days', 'Swap one drink for water each day'];
+function checkForm() {
+  const cs = checks(), last = cs.at(-1), editing = last && dayNo(today()) - checkDay(last) < 7, prev = editing ? cs.at(-2) : last, cur = editing ? last : null;
+  const f = sheet(`<h2>${editing ? 'Change this week' : 'Weekly check-in'}</h2>
+    <p>${weekText()}</p>
+    ${prev ? `<fieldset><legend>How did this go? <span>${esc(prev.action)}</span></legend><div class="opts">${Object.entries(WENT).map(([k, t]) => `<label><input type="radio" name="went" value="${k}" ${cur?.went === k ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div></fieldset>` : ''}
+    <label class="f">One small thing to do this week<input name="action" maxlength="140" autocomplete="off" placeholder="What, and when" value="${cur ? esc(cur.action) : ''}"></label>
+    <div class="btns">${prev && !cur ? '<button type="button" class="btn alt chip" data-a="prev">Same again</button>' : ''}${IDEAS.map((t, i) => `<button type="button" class="btn alt chip" data-a="${i}">${t}</button>`).join('')}</div>
+    <p class="small muted" id="tip">Naming a time or place makes it easier to remember.</p>
+    <p class="sub">From your Health app (optional)</p>
+    <div class="three">${[['km', 'Run, past 7 days (km)'], ['mins', 'Other exercise (min)'], ['vo2', 'Latest VO2 max']].map(([k, t]) => `<label class="f"><span>${t}</span><input name="${k}" inputmode="decimal" autocomplete="off" value="${cur?.[k] ?? ''}"></label>`).join('')}</div>
+    <p class="err" role="alert"></p>
+    <div class="btns"><button class="btn" type="submit" style="flex:1">Save</button><button class="btn alt" type="button" data-close>Cancel</button></div>`, async el => {
+    const action = el.action.value.trim(), went = el.went?.value;
+    if (!action) return 'Choose or write one thing to do.';
+    const health = {};
+    for (const [k, lo, hi, msg] of [['km', 0, 500, 'Enter the distance in kilometres, such as 24.5.'], ['mins', 0, 5000, 'Enter other exercise as minutes, such as 60.'], ['vo2', 10, 95, 'Enter VO2 max as shown in your Health app, such as 42.']]) {
+      const t = el[k].value.trim(), v = t ? parse(t) : null;
+      if (t && (v === null || v < lo || v > hi)) return msg;
+      if (t) health[k] = v;
+    }
+    await put({ id: cur ? cur.id : `check-${today()}`, action, ...(went ? { went } : {}), ...health });
+    toast('Saved');
+  });
+  f.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { f.elements.action.value = b.dataset.a === 'prev' ? prev.action : IDEAS[b.dataset.a]; });
+  f.querySelectorAll('[name=went]').forEach(r => r.onchange = () => { f.querySelector('#tip').textContent = r.value === 'yes' ? 'Naming a time or place makes it easier to remember.' : 'If it didn\'t fit your week, try a smaller version or a different time.'; });
+}
+const checkCsv = () => ['date,action,how_last_action_went,run_km_past_7_days,other_exercise_minutes_past_7_days,vo2max', ...checks().map(c => [c.id.slice(6), cell(c.action), c.went || '', c.km ?? '', c.mins ?? '', c.vo2 ?? ''].join(','))].join('\n') + '\n';
 
 /* ---------- Food diary ---------- */
 let foodDay = null;
@@ -309,7 +396,7 @@ function goalForm() {
     if (Math.abs(start - goal) < .5) return 'Choose a goal at least 0.5 kg from your starting weight.';
     const by = el.by.value;
     if (by && (!DATE.test(by) || (by <= today() && by !== g?.by))) return 'Choose a target date in the future, or leave it empty.';
-    await put({ id: 'goal', start, goal, ...(by ? { by } : {}) });
+    await put({ id: 'goal', start, goal, ...(by ? { by } : {}), ...(g?.keep && g.goal === goal ? { keep: g.keep } : {}) });
   });
   if (g) f.querySelector('#del').onclick = async () => { await put({ id: 'goal', deleted: true }); closeSheet(); };
 }
@@ -325,6 +412,7 @@ function startDemo() {
     recs[s] = { id: s, updatedAt: '', kg: Math.round((92.5 - x * .052 + Math.sin(x / 11) * .2 + (rnd() - .5) * 1.7) * 10) / 10, ...(i % 14 === 0 ? { waist: Math.round((103 - x * .045) * 2) / 2 } : {}) };
   }
   recs.goal = { id: 'goal', updatedAt: '', start: 92.5, goal: 82, by: new Date((end + 170) * 864e5).toISOString().slice(0, 10) };
+  [[3, 'Walk for 20 minutes after dinner', 'partly', 45, 26.4, 42.6], [10, 'Pack lunch on work days', 'yes', 60, 22.1, 42.3], [17, 'Have protein at breakfast', 'yes', 30, 24.8, 42.4], [24, 'Pack lunch on work days', 'no', 40, 14.2, 41.9], [31, 'Swap one drink for water each day', 'yes', 45, 21.5, 41.8], [38, 'Have protein at breakfast', null, 30, 18.6, 41.4]].forEach(([n, action, went, mins, km, vo2]) => { const id = 'check-' + new Date((end - n) * 864e5).toISOString().slice(0, 10); recs[id] = { id, updatedAt: '', action, mins, km, vo2, ...(went ? { went } : {}) }; });
   const menu = [['Porridge and yoghurt', 24, 12, 58], ['Chicken salad wrap', 36, 16, 44], ['Salmon, rice and greens', 42, 22, 55], ['Apple and almonds', 6, 15, 24]];
   for (let i = 0; i < 7; i++) menu.forEach(([name, p, f, c], j) => { if (i || j < 2) { const id = `meal-sample${i}${j}`; recs[id] = { id, updatedAt: '', date: new Date((end - i) * 864e5).toISOString().slice(0, 10), name, p: p + i % 3, f, c: c - i }; } });
   home(); scrollTo(0, 0);
@@ -425,6 +513,7 @@ async function sync() {
         } catch (e) { if (e.status === 409 && i < 3) continue; throw e; } // another device saved first: merge again
         await upload('/weights.csv', csv(), { '.tag': 'overwrite' });
         if (Object.keys(recs).some(k => MEAL.test(k))) await upload('/meals.csv', mealCsv(), { '.tag': 'overwrite' });
+        if (Object.keys(recs).some(k => CHECK.test(k))) await upload('/checkins.csv', checkCsv(), { '.tag': 'overwrite' });
       }
       break;
     }
@@ -451,7 +540,7 @@ async function settings() {
     <form id="codeF" ${standalone() && auth ? '' : 'hidden'}><label class="f">Code from Dropbox<input name="code" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
     <p class="small muted">Tap Connect Dropbox and allow access. Dropbox then shows a code. Copy it and paste it here.</p><button class="btn">Finish connecting</button></form>`;
   else d = `<p>Connected. ${last ? `Last synced ${new Date(last).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.` : ''}</p>
-    <p class="small muted">Your records are in the app's folder in Dropbox, under Apps. <code>weights.csv</code> and <code>meals.csv</code> open in R or Excel.</p>
+    <p class="small muted">Your records are in the app's folder in Dropbox, under Apps. The CSV files there open in R or Excel.</p>
     <div class="btns"><button class="btn" id="now">Sync now</button><button class="btn alt" id="dis">Disconnect</button></div>`;
   view.innerHTML = `<section class="card"><h2>Dropbox</h2>${d}</section>
    <section class="card"><h2>Your data</h2><p>${n} weigh-in${n === 1 ? '' : 's'} and ${meals().length} meal${meals().length === 1 ? '' : 's'} on this device.</p><div class="btns"><button class="btn alt" id="dl" ${n ? '' : 'disabled'}>Weights as CSV</button><button class="btn alt" id="dlm" ${meals().length ? '' : 'disabled'}>Meals as CSV</button></div>

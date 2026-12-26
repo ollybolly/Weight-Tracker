@@ -6,6 +6,9 @@ A simple weight tracker for your phone. It has no advertising and no tracking, a
 - See a smooth trend through the daily ups and downs, and a chart of your waist.
 - Set a goal, with a target date if you like, and see your weekly pace.
 - Record meals with protein, fat and carbohydrate, and see daily totals.
+- Do a short weekly check-in: see your trend, say how last week's action went and choose one small thing to do next.
+- Add your weekly running distance and VO2 max at the check-in, and see them on the chart.
+- When you reach your goal, switch to **Keep it off** and the app watches a range of 2 kg either side.
 - Use it without reception. It syncs when you're back online.
 
 ## Put it on your iPhone
@@ -22,6 +25,7 @@ Your records stay on your devices and in your Dropbox, in the app's folder under
 |---|---|
 | `weights.json` | All records, used for syncing |
 | `meals.csv` | Date, meal, protein, fat, carbohydrate and energy |
+| `checkins.csv` | Weekly actions, how they went, distance run, other exercise and VO2 max |
 | `weights.csv` | Date, weight, trend and waist, for R or Excel |
 
 <details>
