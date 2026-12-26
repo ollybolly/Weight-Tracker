@@ -31,17 +31,19 @@ async function delKV(k) { await open(); return mem ? void mem.delete(k) : kv('re
 /* ---------- Records ----------
    One weigh-in per day, with the date as its id. Meals have ids starting "meal-"
    and weekly check-ins have ids starting "check-".
+   Workouts from FIT files have ids "run-" plus their start time, so each is added only once.
    One record is called "goal".
    Deleted records stay as markers so that deletions reach every device. */
 let recs = {}, demo = false;
-const DATE = /^\d{4}-\d\d-\d\d$/, MEAL = /^meal-[a-z0-9]{6,40}$/, CHECK = /^check-\d{4}-\d\d-\d\d$/;
+const DATE = /^\d{4}-\d\d-\d\d$/, MEAL = /^meal-[a-z0-9]{6,40}$/, CHECK = /^check-\d{4}-\d\d-\d\d$/, RUN = /^run-\d{9,11}$/;
 const num = v => typeof v === 'number' && isFinite(v) ? v : null;
 const WENT = { yes: 'Did it', partly: 'Partly', no: 'Not this time' };
 function clean(r) {
   if (!r || typeof r.updatedAt !== 'string') return null;
   const o = { id: r.id, updatedAt: r.updatedAt };
-  if (r.deleted) return DATE.test(r.id) || MEAL.test(r.id) || CHECK.test(r.id) || r.id === 'goal' ? { ...o, deleted: true } : null;
+  if (r.deleted) return DATE.test(r.id) || MEAL.test(r.id) || CHECK.test(r.id) || RUN.test(r.id) || r.id === 'goal' ? { ...o, deleted: true } : null;
   if (r.id === 'goal') return num(r.start) && num(r.goal) ? { ...o, start: r.start, goal: r.goal, ...(DATE.test(r.by) ? { by: r.by } : {}), ...(DATE.test(r.keep) ? { keep: r.keep } : {}) } : null;
+  if (RUN.test(r.id)) return DATE.test(r.date) && num(r.sec) !== null ? { ...o, date: r.date, sport: num(r.sport) ?? 0, km: num(r.km) || 0, sec: r.sec, ...(num(r.hr) ? { hr: r.hr } : {}), ...(num(r.kj) ? { kj: r.kj } : {}) } : null;
   if (CHECK.test(r.id)) return typeof r.action === 'string' ? { ...o, action: r.action.slice(0, 140), ...(WENT[r.went] ? { went: r.went } : {}), ...(num(r.mins) !== null ? { mins: r.mins } : {}), ...(num(r.km) !== null ? { km: r.km } : {}), ...(num(r.vo2) ? { vo2: r.vo2 } : {}) } : null;
   if (MEAL.test(r.id)) return DATE.test(r.date) ? { ...o, date: r.date, name: String(r.name || 'Meal').slice(0, 80), p: num(r.p) || 0, f: num(r.f) || 0, c: num(r.c) || 0 } : null;
   if (!DATE.test(r.id) || !num(r.kg)) return null;
@@ -117,8 +119,8 @@ function home() {
     view.innerHTML = `<section class="card"><h2>Start with today's weight</h2>
       <p>Weigh yourself at about the same time each day, such as in the morning before breakfast. The app draws a smooth trend through the daily ups and downs.</p>
       <button class="btn alt" id="demo">Look around with sample data</button></section>
-      <section class="card"><h2>Already using this on another device?</h2><p>Connect Dropbox in Settings to bring your records here.</p><button class="text" id="toSet">Open Settings</button></section>${foodCard()}`;
-    bindFood();
+      <section class="card"><h2>Already using this on another device?</h2><p>Connect Dropbox in Settings to bring your records here.</p><button class="text" id="toSet">Open Settings</button></section>${foodCard()}${runCard()}`;
+    bindFood(); bindRuns();
     $('#demo').onclick = startDemo; $('#toSet').onclick = () => { location.hash = 'settings'; };
     return;
   }
@@ -158,9 +160,10 @@ function home() {
      <div class="read" id="read"></div><svg id="chart" height="220" role="img" aria-label="Weight over time"></svg>
      <div class="key" id="key"></div></section>
    ${foodCard()}
+   ${runCard()}
    <section class="card"><h2>Weigh-ins</h2><ul>${shown.map(e => `<li><button class="row" data-id="${e.id}"><span>${fmt(e.id)}</span><span class="muted small">${e.waist ? `Waist ${k1(e.waist)} cm` : ''}</span><b>${k1(e.kg)} kg</b></button></li>`).join('')}</ul>
      ${list.length > 7 ? `<button class="text" id="more">${showAll ? 'Show fewer' : `Show all ${list.length}`}</button>` : ''}</section>`;
-  $('#goal').onclick = goalForm; bindFood(); $('#check').onclick = checkForm;
+  $('#goal').onclick = goalForm; bindFood(); bindRuns(); $('#check').onclick = checkForm;
   if ($('#keep')) $('#keep').onclick = async () => { await put({ ...g, keep: today() }); home(); };
   view.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { range = +b.dataset.r; view.querySelectorAll('[data-r]').forEach(x => x.setAttribute('aria-pressed', x === b)); chart(es, g); });
   view.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { measure = b.dataset.k; view.querySelectorAll('[data-k]').forEach(x => x.setAttribute('aria-pressed', x === b)); chart(es, g); });
@@ -172,14 +175,14 @@ function home() {
 const SHOW = {
   kg: { name: 'Weight', unit: 'kg' },
   waist: { name: 'Waist', unit: 'cm', key: 'Waist in cm', empty: 'Add your waist when you record your weight' },
-  km: { name: 'Running', unit: 'km', key: 'Kilometres run in the week before each check-in', empty: 'Add your running at the weekly check-in' },
+  km: { name: 'Running', unit: 'km', key: 'Kilometres run in each 7 days', empty: 'Add a run, or type your distance at the check-in' },
   vo2: { name: 'VO2 max', unit: 'mL/kg/min', key: 'VO2 max from your weekly check-ins', empty: 'Add your VO2 max at the weekly check-in' },
 };
 // The weight chart shows readings and their trend. The others are measured less often, so their line joins the readings.
 function chart(es, g) {
   const sel = SHOW[measure], other = measure !== 'kg', unit = sel.unit;
   if (other) {
-    const src = measure === 'waist' ? entries().map(e => [e.id, e.waist]) : checks().map(c => [c.id.slice(6), c[measure]]);
+    const src = measure === 'waist' ? entries().map(e => [e.id, e.waist]) : measure === 'km' ? runPoints() : checks().map(c => [c.id.slice(6), c[measure]]);
     es = src.filter(x => num(x[1]) !== null).map(([id, v]) => ({ id, d: dayNo(id), kg: v, t: v })); g = null;
   }
   $('#chart').setAttribute('aria-label', `${sel.name} over time`);
@@ -265,7 +268,7 @@ function weekText() {
 }
 const IDEAS = ['Walk for 20 minutes after dinner', 'Have protein at breakfast', 'Pack lunch on work days', 'Swap one drink for water each day'];
 function checkForm() {
-  const cs = checks(), last = cs.at(-1), editing = last && dayNo(today()) - checkDay(last) < 7, prev = editing ? cs.at(-2) : last, cur = editing ? last : null;
+  const cs = checks(), last = cs.at(-1), editing = last && dayNo(today()) - checkDay(last) < 7, prev = editing ? cs.at(-2) : last, cur = editing ? last : null, wk = cur ? {} : pastWeek();
   const f = sheet(`<h2>${editing ? 'Change this week' : 'Weekly check-in'}</h2>
     <p>${weekText()}</p>
     ${prev ? `<fieldset><legend>How did this go? <span>${esc(prev.action)}</span></legend><div class="opts">${Object.entries(WENT).map(([k, t]) => `<label><input type="radio" name="went" value="${k}" ${cur?.went === k ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div></fieldset>` : ''}
@@ -273,7 +276,8 @@ function checkForm() {
     <div class="btns">${prev && !cur ? '<button type="button" class="btn alt chip" data-a="prev">Same again</button>' : ''}${IDEAS.map((t, i) => `<button type="button" class="btn alt chip" data-a="${i}">${t}</button>`).join('')}</div>
     <p class="small muted" id="tip">Naming a time or place makes it easier to remember.</p>
     <p class="sub">From your Health app (optional)</p>
-    <div class="three">${[['km', 'Run, past 7 days (km)'], ['mins', 'Other exercise (min)'], ['vo2', 'Latest VO2 max']].map(([k, t]) => `<label class="f"><span>${t}</span><input name="${k}" inputmode="decimal" autocomplete="off" value="${cur?.[k] ?? ''}"></label>`).join('')}</div>
+    <div class="three">${[['km', 'Run, past 7 days (km)'], ['mins', 'Other exercise (min)'], ['vo2', 'Latest VO2 max']].map(([k, t]) => `<label class="f"><span>${t}</span><input name="${k}" inputmode="decimal" autocomplete="off" value="${cur ? cur[k] ?? '' : wk[k] ?? ''}"></label>`).join('')}</div>
+    ${wk.n ? `<p class="small muted">Filled in from ${wk.n} workout${wk.n === 1 ? '' : 's'}. Change it if any are missing.</p>` : ''}
     <p class="err" role="alert"></p>
     <div class="btns"><button class="btn" type="submit" style="flex:1">Save</button><button class="btn alt" type="button" data-close>Cancel</button></div>`, async el => {
     const action = el.action.value.trim(), went = el.went?.value;
@@ -291,6 +295,93 @@ function checkForm() {
   f.querySelectorAll('[name=went]').forEach(r => r.onchange = () => { f.querySelector('#tip').textContent = r.value === 'yes' ? 'Naming a time or place makes it easier to remember.' : 'If it didn\'t fit your week, try a smaller version or a different time.'; });
 }
 const checkCsv = () => ['date,action,how_last_action_went,run_km_past_7_days,other_exercise_minutes_past_7_days,vo2max', ...checks().map(c => [c.id.slice(6), cell(c.action), c.went || '', c.km ?? '', c.mins ?? '', c.vo2 ?? ''].join(','))].join('\n') + '\n';
+
+/* ---------- Workouts from FIT files ---------- */
+const SPORTS = { 1: 'Run', 2: 'Ride', 4: 'Gym', 5: 'Swim', 10: 'Training', 11: 'Walk', 15: 'Row', 17: 'Hike' };
+const sportName = r => SPORTS[r.sport] || 'Workout';
+const workouts = () => Object.values(recs).filter(r => RUN.test(r.id) && !r.deleted).sort((a, b) => +a.id.slice(4) - +b.id.slice(4));
+const mmss = x => `${Math.floor(Math.round(x) / 60)}:${String(Math.round(x) % 60).padStart(2, '0')}`;
+
+// Reads only the summary of each session. The route and second-by-second records are skipped and never kept.
+function readFit(buf) {
+  const v = new DataView(buf), bad = () => { throw new Error('That is not a FIT workout file'); };
+  if (buf.byteLength < 14 || v.getUint32(8, true) !== 0x5449462E) bad();
+  const end = Math.min(buf.byteLength, v.getUint8(0) + v.getUint32(4, true)), defs = {}, sessions = [];
+  let p = v.getUint8(0), offset = null;
+  const val = (at, size, le) => { // whole numbers only, with "no value" returned as null
+    if (size === 1) { const x = v.getUint8(at); return x === 0xFF ? null : x; }
+    if (size === 2) { const x = v.getUint16(at, le); return x === 0xFFFF ? null : x; }
+    if (size === 4) { const x = v.getUint32(at, le); return x === 0xFFFFFFFF ? null : x; }
+    return null;
+  };
+  while (p < end) {
+    const h = v.getUint8(p++), type = h & 0x80 ? (h >> 5) & 3 : h & 15;
+    if (!(h & 0x80) && h & 0x40) {
+      const le = v.getUint8(p + 1) === 0, d = { le, num: v.getUint16(p + 2, le), fields: [], size: 0 };
+      let n = v.getUint8(p + 4); p += 5;
+      for (; n--; p += 3) { d.fields.push([v.getUint8(p), v.getUint8(p + 1), d.size]); d.size += v.getUint8(p + 1); }
+      if (h & 0x20) for (n = v.getUint8(p++); n--; p += 3) d.size += v.getUint8(p + 1);
+      defs[type] = d;
+    } else {
+      const d = defs[type]; if (!d) bad();
+      if (d.num === 18 || d.num === 34) {
+        const m = {}; for (const [id, size, at] of d.fields) m[id] = val(p + at, size, d.le);
+        if (d.num === 18) sessions.push(m); else if (m[5] && m[253]) offset = m[5] - m[253];
+      }
+      p += d.size;
+    }
+  }
+  const out = sessions.filter(m => m[2] && m[8]).map(m => {
+    const t = m[2] + 631065600; // FIT time starts at the end of 1989
+    return { id: `run-${t}`, date: offset === null ? iso(new Date(t * 1000)) : new Date((t + offset) * 1000).toISOString().slice(0, 10), sport: m[5] ?? 0,
+      km: Math.round((m[9] || 0) / 100) / 1000, sec: Math.round(m[8] / 1000), ...(m[16] ? { hr: m[16] } : {}), ...(m[11] ? { kj: Math.round(m[11] * 4.184) } : {}) };
+  });
+  if (!out.length) throw new Error('No workout summary found in that file');
+  return out;
+}
+async function addWorkouts(list, again) {
+  let n = 0;
+  // A workout you deleted stays deleted, unless you choose its file yourself.
+  for (const w of list) if (!recs[w.id] || (again && recs[w.id].deleted)) { await put(w); n++; }
+  return n;
+}
+async function pickFiles(files) {
+  let n = 0, same = 0, bad = 0;
+  for (const f of files) try { const k = await addWorkouts(readFit(await f.arrayBuffer()), true); k ? n += k : same++; } catch { bad++; }
+  redraw();
+  toast([n && `${n} workout${n === 1 ? '' : 's'} added`, same && `${same} already here`, bad && `${bad} couldn't be read`].filter(Boolean).join(', '));
+}
+let allRuns = false;
+const runLine = r => r.sport === 1 && r.km ? `${r.km.toFixed(2)} km, ${mmss(r.sec / r.km)} per km` : `${r.km ? `${r.km.toFixed(1)} km, ` : ''}${Math.round(r.sec / 60)} min`;
+function runCard() {
+  const ws = workouts().reverse(), list = allRuns ? ws : ws.slice(0, 5);
+  return `<section class="card"><h2>Workouts</h2>${ws.length ? `<ul>${list.map(r => `<li><button class="row meal" data-w="${r.id}"><span>${sportName(r)}, ${fmt(r.date)}<small>${runLine(r)}</small></span><b>${r.hr ? `${r.hr} bpm` : ''}</b></button></li>`).join('')}</ul>${ws.length > 5 ? `<button class="text" id="moreW">${allRuns ? 'Show fewer' : `Show all ${ws.length}`}</button>` : ''}` : '<p class="muted">Add workout files from HealthFit to see your distance, pace and heart rate.</p>'}
+    <div class="btns" style="margin:10px 0 0"><label class="btn alt pick">Add workout files<input type="file" id="fit" multiple></label></div></section>`;
+}
+function bindRuns() {
+  $('#fit').onchange = e => { if (e.target.files.length) pickFiles([...e.target.files]); };
+  if ($('#moreW')) $('#moreW').onclick = () => { const y = scrollY; allRuns = !allRuns; home(); scrollTo(0, y); };
+  view.querySelectorAll('[data-w]').forEach(b => b.onclick = () => {
+    const r = recs[b.dataset.w], row = (k, t) => t ? `<li class="kv"><span class="muted">${k}</span><b>${t}</b></li>` : '';
+    const f = sheet(`<h2>${sportName(r)}, ${fmt(r.date)}</h2><ul>${row('Distance', r.km && `${r.km.toFixed(2)} km`)}${row('Time', mmss(r.sec))}${row('Pace', r.sport === 1 && r.km && `${mmss(r.sec / r.km)} per km`)}${row('Average heart rate', r.hr && `${r.hr} bpm`)}${row('Energy', r.kj && `${r.kj.toLocaleString('en-AU')} kJ`)}</ul>
+      <p class="err"></p><div class="btns"><button class="btn" type="button" data-close style="flex:1">Close</button></div><button class="text warn" type="button" id="del">Delete this workout</button>`, () => {});
+    f.querySelector('#del').onclick = async () => { await put({ id: r.id, deleted: true }); closeSheet(); toast('Deleted'); };
+  });
+}
+// Totals for the past 7 days, used to fill in the weekly check-in.
+function pastWeek() {
+  const ws = workouts().filter(r => dayNo(r.date) > dayNo(today()) - 7), runs = ws.filter(r => r.sport === 1), other = ws.filter(r => r.sport !== 1);
+  return { n: ws.length, km: runs.length ? Math.round(runs.reduce((t, r) => t + r.km, 0) * 10) / 10 : '', mins: other.length ? Math.round(other.reduce((t, r) => t + r.sec, 0) / 60) : '' };
+}
+// Running chart: totals for each 7 days up to today, after any distances typed in earlier.
+function runPoints() {
+  const runs = workouts().filter(r => r.sport === 1), typed = checks().filter(c => num(c.km) !== null).map(c => [c.id.slice(6), c.km]);
+  if (!runs.length) return typed;
+  const now = dayNo(today()), first = Math.min(...runs.map(r => dayNo(r.date))), n = Math.floor((now - first) / 7) + 1, tot = Array(n).fill(0);
+  for (const r of runs) tot[Math.max(0, Math.floor((now - dayNo(r.date)) / 7))] += r.km;
+  const day = i => new Date((now - i * 7) * 864e5).toISOString().slice(0, 10);
+  return [...typed.filter(([d]) => dayNo(d) <= now - n * 7), ...tot.map((k, i) => [day(i), Math.round(k * 10) / 10]).reverse()];
+}
 
 /* ---------- Food diary ---------- */
 let foodDay = null;
@@ -413,6 +504,7 @@ function startDemo() {
   }
   recs.goal = { id: 'goal', updatedAt: '', start: 92.5, goal: 82, by: new Date((end + 170) * 864e5).toISOString().slice(0, 10) };
   [[3, 'Walk for 20 minutes after dinner', 'partly', 45, 26.4, 42.6], [10, 'Pack lunch on work days', 'yes', 60, 22.1, 42.3], [17, 'Have protein at breakfast', 'yes', 30, 24.8, 42.4], [24, 'Pack lunch on work days', 'no', 40, 14.2, 41.9], [31, 'Swap one drink for water each day', 'yes', 45, 21.5, 41.8], [38, 'Have protein at breakfast', null, 30, 18.6, 41.4]].forEach(([n, action, went, mins, km, vo2]) => { const id = 'check-' + new Date((end - n) * 864e5).toISOString().slice(0, 10); recs[id] = { id, updatedAt: '', action, mins, km, vo2, ...(went ? { went } : {}) }; });
+  for (let i = 1; i < 75; i += i % 3 ? 2 : 3) { const x = (end - i) * 86400 - 3600, km = Math.round((5 + rnd() * 4) * 100) / 100; recs['run-' + x] = { id: 'run-' + x, updatedAt: '', date: new Date((end - i) * 864e5).toISOString().slice(0, 10), sport: 1, km, sec: Math.round(km * (330 - (75 - i) * .2 + rnd() * 12)), hr: Math.round(142 + rnd() * 8), kj: Math.round(km * 355) }; }
   const menu = [['Porridge and yoghurt', 24, 12, 58], ['Chicken salad wrap', 36, 16, 44], ['Salmon, rice and greens', 42, 22, 55], ['Apple and almonds', 6, 15, 24]];
   for (let i = 0; i < 7; i++) menu.forEach(([name, p, f, c], j) => { if (i || j < 2) { const id = `meal-sample${i}${j}`; recs[id] = { id, updatedAt: '', date: new Date((end - i) * 864e5).toISOString().slice(0, 10), name, p: p + i % 3, f, c: c - i }; } });
   home(); scrollTo(0, 0);
@@ -421,42 +513,44 @@ async function endDemo() { demo = false; recs = await getKV('recs') || {}; home(
 
 /* ---------- Dropbox: sign-in with PKCE, so no password or secret is held here ---------- */
 const API = 'https://api.dropboxapi.com/2/', CONTENT = 'https://content.dropboxapi.com/2/', TOKEN = 'https://api.dropboxapi.com/oauth2/token';
-let appKey = DROPBOX_APP_KEY;
+// MAIN saves this app's own records. FEED only reads HealthFit's folder, through a separate read-only key.
+const MAIN = { k: '', key: DROPBOX_APP_KEY }, FEED = { k: 'feed_', key: HEALTHFIT_APP_KEY, scope: 'files.metadata.read files.content.read' };
 const redirectUri = () => location.origin + location.pathname;
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const b64 = u => btoa(String.fromCharCode(...u)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const connected = async () => !!(await getKV('tokens'))?.refresh;
+const connected = async (c = MAIN) => !!(await getKV(c.k + 'tokens'))?.refresh;
 
-async function authUrl(redirect) {
+async function authUrl(redirect, c = MAIN) {
   // An unfinished sign-in is reused, so a code still works if the page reloads before it is pasted.
-  let a = await getKV('auth');
+  let a = await getKV(c.k + 'auth');
   if (!a || a.redirect !== redirect) {
     a = { redirect, verifier: b64(crypto.getRandomValues(new Uint8Array(48))), state: b64(crypto.getRandomValues(new Uint8Array(12))) };
-    await setKV('auth', a);
+    await setKV(c.k + 'auth', a);
   }
   const ch = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(a.verifier))));
-  const q = new URLSearchParams({ client_id: appKey, response_type: 'code', code_challenge: ch, code_challenge_method: 'S256', token_access_type: 'offline', state: a.state });
+  const q = new URLSearchParams({ client_id: c.key, response_type: 'code', code_challenge: ch, code_challenge_method: 'S256', token_access_type: 'offline', state: a.state });
+  if (c.scope) q.set('scope', c.scope);
   if (redirect) q.set('redirect_uri', redirectUri());
   return `https://www.dropbox.com/oauth2/authorize?${q}`;
 }
-async function tokenReq(p) {
-  const r = await fetch(TOKEN, { method: 'POST', body: new URLSearchParams({ client_id: appKey, ...p }) });
+async function tokenReq(p, c = MAIN) {
+  const r = await fetch(TOKEN, { method: 'POST', body: new URLSearchParams({ client_id: c.key, ...p }) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error_description || `Dropbox sign-in failed (${r.status})`);
-  const t = { access: j.access_token, refresh: j.refresh_token || (await getKV('tokens'))?.refresh, expires: Date.now() + (j.expires_in || 14400) * 1000 - 60000 };
-  await setKV('tokens', t);
+  const t = { access: j.access_token, refresh: j.refresh_token || (await getKV(c.k + 'tokens'))?.refresh, expires: Date.now() + (j.expires_in || 14400) * 1000 - 60000 };
+  await setKV(c.k + 'tokens', t);
   return t;
 }
-async function finishSignIn(code, state) {
-  const a = await getKV('auth');
+async function finishSignIn(code, state, c = MAIN) {
+  const a = await getKV(c.k + 'auth');
   if (!a || (a.redirect && state !== a.state)) throw new Error('That sign-in has expired. Please start again.');
-  await tokenReq({ code: code.trim(), grant_type: 'authorization_code', code_verifier: a.verifier, ...(a.redirect ? { redirect_uri: redirectUri() } : {}) });
-  await delKV('auth');
+  await tokenReq({ code: code.trim(), grant_type: 'authorization_code', code_verifier: a.verifier, ...(a.redirect ? { redirect_uri: redirectUri() } : {}) }, c);
+  await delKV(c.k + 'auth');
 }
-async function dbx(url, headers, body) {
-  let t = await getKV('tokens');
+async function dbx(url, headers, body, c = MAIN) {
+  let t = await getKV(c.k + 'tokens');
   if (!t?.refresh) throw new Error('Not connected to Dropbox');
-  const refresh = () => tokenReq({ grant_type: 'refresh_token', refresh_token: t.refresh });
+  const refresh = () => tokenReq({ grant_type: 'refresh_token', refresh_token: t.refresh }, c);
   if (Date.now() > t.expires) t = await refresh();
   const go = () => fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${t.access}`, ...headers }, body });
   let r = await go();
@@ -483,6 +577,32 @@ const csv = () => ['date,weight_kg,trend_kg,waist_cm', ...withTrend(entries()).m
 // Names that a spreadsheet could read as a formula get a leading apostrophe.
 const cell = t => `"${(/^[=+@-]/.test(t) ? "'" : '') + t.replace(/"/g, '""')}"`;
 const mealCsv = () => ['date,meal,protein_g,fat_g,carbohydrate_g,energy_kj', ...meals().map(m => [m.date, cell(m.name), m.p, m.f, m.c, kj(m)].join(','))].join('\n') + '\n';
+
+const runCsv = () => ['date,activity,distance_km,minutes,average_heart_rate,energy_kj', ...workouts().map(r => [r.date, sportName(r), r.km || '', (r.sec / 60).toFixed(1), r.hr ?? '', r.kj ?? ''].join(','))].join('\n') + '\n';
+
+/* HealthFit feed: look for new FIT files in its Dropbox folder. */
+let feeding = false;
+async function feed() {
+  if (demo || feeding || !FEED.key || !navigator.onLine || !(await connected(FEED))) return 0;
+  feeding = true;
+  let added = 0;
+  try {
+    const json = { 'Content-Type': 'application/json' }, files = [], seen = new Set(await getKV('feed_seen') || []);
+    let j = await (await dbx(API + 'files/list_folder', json, JSON.stringify({ path: HEALTHFIT_FOLDER, recursive: true, limit: 1000 }), FEED)).json();
+    for (;;) { files.push(...j.entries); if (!j.has_more) break; j = await (await dbx(API + 'files/list_folder/continue', json, JSON.stringify({ cursor: j.cursor }), FEED)).json(); }
+    const todo = files.filter(f => f['.tag'] === 'file' && /\.fit$/i.test(f.name) && !seen.has(f.id + f.rev)).sort((a, b) => a.name < b.name ? 1 : -1).slice(0, 150);
+    for (const f of todo) {
+      const r = await dbx(CONTENT + 'files/download', { 'Dropbox-API-Arg': JSON.stringify({ path: f.id }) }, undefined, FEED);
+      const buf = await r.arrayBuffer();
+      if (demo) return added;
+      try { added += await addWorkouts(readFit(buf)); } catch (e) { console.warn(f.name, e.message); }
+      seen.add(f.id + f.rev);
+    }
+    await setKV('feed_seen', [...seen]); await setKV('feed_last', Date.now());
+    if (added) { toast(`${added} workout${added === 1 ? '' : 's'} added from HealthFit`); if (!dlg.open) redraw(); }
+  } finally { feeding = false; }
+  return added;
+}
 
 /* Sync: for each record the more recent change wins. */
 let running = false, again = false, timer;
@@ -513,6 +633,7 @@ async function sync() {
         } catch (e) { if (e.status === 409 && i < 3) continue; throw e; } // another device saved first: merge again
         await upload('/weights.csv', csv(), { '.tag': 'overwrite' });
         if (Object.keys(recs).some(k => MEAL.test(k))) await upload('/meals.csv', mealCsv(), { '.tag': 'overwrite' });
+        if (Object.keys(recs).some(k => RUN.test(k))) await upload('/workouts.csv', runCsv(), { '.tag': 'overwrite' });
         if (Object.keys(recs).some(k => CHECK.test(k))) await upload('/checkins.csv', checkCsv(), { '.tag': 'overwrite' });
       }
       break;
@@ -532,7 +653,7 @@ async function settings() {
   $('#title').textContent = 'Settings'; $('#back').hidden = false; $('#cog').hidden = true; $('#add').hidden = true;
   const on = await connected(), last = await getKV('lastSync'), auth = await getKV('auth'), n = entries().length;
   let d;
-  if (!appKey) d = `<p>This copy of the app needs a Dropbox app key before it can sync. The README on GitHub has the steps.</p>
+  if (!MAIN.key) d = `<p>This copy of the app needs a Dropbox app key before it can sync. The README on GitHub has the steps.</p>
     <p class="small muted">The redirect address for Dropbox is <code>${esc(redirectUri())}</code></p>
     <form id="keyF"><label class="f">Dropbox app key<input name="key" autocapitalize="none" autocomplete="off" spellcheck="false"></label><button class="btn">Save key</button></form>`;
   else if (!on) d = `<p>Your records are saved on this device. Connect Dropbox to back them up and use them on other devices.</p>
@@ -542,18 +663,30 @@ async function settings() {
   else d = `<p>Connected. ${last ? `Last synced ${new Date(last).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.` : ''}</p>
     <p class="small muted">Your records are in the app's folder in Dropbox, under Apps. The CSV files there open in R or Excel.</p>
     <div class="btns"><button class="btn" id="now">Sync now</button><button class="btn alt" id="dis">Disconnect</button></div>`;
-  view.innerHTML = `<section class="card"><h2>Dropbox</h2>${d}</section>
+  let h = '';
+  if (FEED.key) {
+    const fon = await connected(FEED), fl = await getKV('feed_last'), fa = await getKV('feed_auth');
+    h = `<section class="card"><h2>HealthFit</h2>${fon ? `<p>Connected. ${fl ? `Last checked ${new Date(fl).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.` : ''}</p><p class="small muted">New workouts arrive when you open the app, once HealthFit has saved them to Dropbox.</p><div class="btns"><button class="btn" id="fnow">Check now</button><button class="btn alt" id="fdis">Disconnect</button></div>`
+      : `<p>Bring in new workouts from HealthFit's Dropbox folder. The app only reads them.</p><div class="btns"><a class="btn" id="fcon" href="#" rel="noopener">Connect HealthFit folder</a></div>
+      <form id="fcodeF" ${standalone() && fa ? '' : 'hidden'}><label class="f">Code from Dropbox<input name="code" autocapitalize="none" autocomplete="off" spellcheck="false"></label><button class="btn">Finish connecting</button></form>`}</section>`;
+  }
+  view.innerHTML = `<section class="card"><h2>Dropbox</h2>${d}</section>${h}
    <section class="card"><h2>Your data</h2><p>${n} weigh-in${n === 1 ? '' : 's'} and ${meals().length} meal${meals().length === 1 ? '' : 's'} on this device.</p><div class="btns"><button class="btn alt" id="dl" ${n ? '' : 'disabled'}>Weights as CSV</button><button class="btn alt" id="dlm" ${meals().length ? '' : 'disabled'}>Meals as CSV</button></div>
    <button class="text warn" id="wipe">Remove everything from this device</button></section>
    <section class="card"><h2>On your iPhone</h2><p>Open this page in Safari, tap Share, then Add to Home Screen.</p><p class="small muted">Version ${VERSION}. No advertising, no tracking.</p></section>`;
   const bind = (s, ev, fn) => { const e = $(s); if (e) e[ev] = fn; };
-  bind('#keyF', 'onsubmit', async e => { e.preventDefault(); const k = e.target.elements.key.value.trim(); if (!/^[a-z0-9]{8,}$/i.test(k)) return toast('That does not look like an app key'); appKey = k; await setKV('appKey', k); settings(); });
-  if ($('#con')) {
-    // The link is prepared before the tap, because iPhone only opens a link that is ready.
-    const st = standalone(), a = $('#con');
-    authUrl(!st).then(u => { a.href = u; if (st) a.target = '_blank'; }).catch(e => toast(e.message));
-    a.onclick = e => { if (a.getAttribute('href') === '#') { e.preventDefault(); return; } if (st) $('#codeF').hidden = false; };
-  }
+  bind('#keyF', 'onsubmit', async e => { e.preventDefault(); const k = e.target.elements.key.value.trim(); if (!/^[a-z0-9]{8,}$/i.test(k)) return toast('That does not look like an app key'); MAIN.key = k; await setKV('appKey', k); settings(); });
+  // The link is prepared before the tap, because iPhone only opens a link that is ready.
+  const link = (id, form, c) => {
+    const st = standalone(), a = $(id); if (!a) return;
+    authUrl(!st, c).then(u => { a.href = u; if (st) a.target = '_blank'; }).catch(e => toast(e.message));
+    a.onclick = e => { if (a.getAttribute('href') === '#') { e.preventDefault(); return; } if (st) $(form).hidden = false; };
+  };
+  link('#con', '#codeF', MAIN); link('#fcon', '#fcodeF', FEED);
+  const check = async () => { try { const n = await feed(); if (!n) toast('No new workouts'); } catch (e) { toast(/not_found/.test(e.message) ? 'Could not find the HealthFitExporter folder in Dropbox' : e.message); } settings(); };
+  bind('#fcodeF', 'onsubmit', async e => { e.preventDefault(); try { await finishSignIn(e.target.elements.code.value, null, FEED); } catch (x) { return toast(x.message); } await check(); });
+  bind('#fnow', 'onclick', check);
+  bind('#fdis', 'onclick', async () => { if (!confirm('Stop reading the HealthFit folder? Workouts already added stay here.')) return; try { await dbx(API + 'auth/token/revoke', {}, undefined, FEED); } catch { /* already signed out */ } for (const k of ['tokens', 'last', 'seen']) await delKV('feed_' + k); settings(); });
   bind('#codeF', 'onsubmit', async e => { e.preventDefault(); try { await finishSignIn(e.target.elements.code.value); toast('Dropbox connected'); await sync().catch(() => {}); settings(); } catch (x) { toast(x.message); } });
   bind('#now', 'onclick', async () => { try { await sync(); toast('Synced'); } catch (e) { toast(e.message); } settings(); });
   bind('#dis', 'onclick', async () => {
@@ -566,7 +699,7 @@ async function settings() {
   bind('#wipe', 'onclick', async () => {
     if (!confirm(on ? 'Remove all records from this device and disconnect Dropbox? Anything already synced stays in Dropbox.' : 'Remove all records from this device? They are not in Dropbox, so this can\'t be undone.')) return;
     clearTimeout(timer);
-    for (const k of ['recs', 'tokens', 'auth', 'lastSync']) await delKV(k);
+    for (const k of ['recs', 'tokens', 'auth', 'lastSync', 'feed_tokens', 'feed_auth', 'feed_seen', 'feed_last']) await delKV(k);
     recs = {}; pill(''); location.hash = '';
   });
 }
@@ -582,22 +715,25 @@ $('#cog').onclick = () => { location.hash = 'settings'; };
 $('#back').onclick = () => demo && page === 'home' ? endDemo() : (location.hash = '');
 $('#addBtn').onclick = () => page === 'food' ? mealForm(null, foodDay) : entryForm();
 addEventListener('hashchange', route);
-addEventListener('online', () => syncSoon(300));
+addEventListener('online', () => { syncSoon(300); feed().catch(() => {}); });
 addEventListener('resize', () => { if (page === 'home' && !dlg.open && innerWidth !== route.w) { route.w = innerWidth; home(); } });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!dlg.open) redraw(); syncSoon(300); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!dlg.open) redraw(); syncSoon(300); feed().catch(() => {}); } });
 (async () => {
   route.w = innerWidth;
-  appKey = DROPBOX_APP_KEY || await getKV('appKey') || '';
+  MAIN.key = DROPBOX_APP_KEY || await getKV('appKey') || '';
   recs = await getKV('recs') || {};
   const q = new URLSearchParams(location.search);
   if (q.has('code') || q.has('error')) {
     history.replaceState(null, '', location.pathname + '#settings');
-    try { if (q.has('error')) throw new Error(q.get('error_description') || 'Dropbox was not connected'); await finishSignIn(q.get('code'), q.get('state')); toast('Dropbox connected'); }
+    try { if (q.has('error')) throw new Error(q.get('error_description') || 'Dropbox was not connected'); {
+      const c = (await getKV(FEED.k + 'auth'))?.state === q.get('state') ? FEED : MAIN;
+      await finishSignIn(q.get('code'), q.get('state'), c); toast(c === FEED ? 'HealthFit folder connected' : 'Dropbox connected'); } }
     catch (e) { toast(e.message); }
   }
   route();
   await sync().catch(() => {});
-  if (page === 'settings') settings();
+  await feed().catch(e => console.error(e));
+  if (page === 'settings' && !document.activeElement?.matches('input')) settings();
   try { navigator.storage?.persist?.(); } catch { /* optional */ }
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
