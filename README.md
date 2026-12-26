@@ -1,0 +1,47 @@
+# Weight Tracker
+
+A simple weight tracker for your phone. It has no advertising and no tracking, and it saves to your own Dropbox.
+
+- Record your weight each day, and your waist if you like.
+- See a smooth trend through the daily ups and downs.
+- Set a goal, with a target date if you like, and see your weekly pace.
+- Record meals with protein, fat and carbohydrate, and see daily totals.
+- Use it without reception. It syncs when you're back online.
+
+## Put it on your iPhone
+
+1. Open the app's address in Safari, tap **Share**, then **Add to Home Screen**.
+2. Open it from the home screen, tap the settings button at the top right, then **Connect Dropbox**.
+3. Allow access. Dropbox shows a code. Copy it, return to the app, paste it and tap **Finish connecting**.
+
+## Your data
+
+Your records stay on your devices and in your Dropbox, in the app's folder under `Apps`. This repository holds only the app's code.
+
+| File | Contents |
+|---|---|
+| `weights.json` | All records, used for syncing |
+| `meals.csv` | Date, meal, protein, fat, carbohydrate and energy |
+| `weights.csv` | Date, weight, trend and waist, for R or Excel |
+
+<details>
+<summary>For developers</summary>
+
+### Set up Dropbox
+
+1. Go to <https://www.dropbox.com/developers/apps> and choose **Create app**, **Scoped access**, **App folder**, then give it a name.
+2. On **Permissions**, tick `files.content.write` and `files.content.read`, then click **Submit**.
+3. On **Settings**, add the app's exact web address under **Redirect URIs** (including capitals and the final slash), and allow public clients (PKCE).
+4. Copy the **App key** into `config.js`. The key is not a secret.
+
+### Updating
+
+Raise the version in both `config.js` and `sw.js`.
+
+### Calculations
+
+- Trend: exponential smoothing with a daily factor of 0.88, adjusted for gaps between readings.
+- Weekly pace: a straight-line fit through the last 28 days, shown once there are 4 readings over 10 days.
+- Sync: for each record, the more recent change is kept. Deleted records remain as markers.
+
+</details>

@@ -1,0 +1,504 @@
+'use strict';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const view = $('#view'), dlg = $('#dlg');
+
+/* ---------- Storage on this device (IndexedDB, or memory if it is unavailable) ---------- */
+let mem = null, dbp = null;
+function open() {
+  return dbp ||= new Promise(res => {
+    const fail = () => { mem = new Map(); res(null); };
+    try {
+      const q = indexedDB.open('weight-tracker', 1);
+      q.onupgradeneeded = () => q.result.createObjectStore('kv');
+      q.onsuccess = () => res(q.result);
+      q.onerror = fail;
+    } catch { fail(); }
+  });
+}
+async function kv(mode, fn) {
+  const db = await open();
+  return new Promise((res, rej) => {
+    const t = db.transaction('kv', mode), r = fn(t.objectStore('kv'));
+    t.oncomplete = () => res(r.result);
+    t.onerror = t.onabort = () => rej(t.error);
+  });
+}
+async function getKV(k) { await open(); return mem ? mem.get(k) : kv('readonly', s => s.get(k)); }
+async function setKV(k, v) { await open(); return mem ? void mem.set(k, v) : kv('readwrite', s => s.put(v, k)); }
+async function delKV(k) { await open(); return mem ? void mem.delete(k) : kv('readwrite', s => s.delete(k)); }
+
+/* ---------- Records ----------
+   One weigh-in per day, with the date as its id. Meals have ids starting "meal-".
+   One record is called "goal".
+   Deleted records stay as markers so that deletions reach every device. */
+let recs = {}, demo = false;
+const DATE = /^\d{4}-\d\d-\d\d$/, MEAL = /^meal-[a-z0-9]{6,40}$/;
+const num = v => typeof v === 'number' && isFinite(v) ? v : null;
+function clean(r) {
+  if (!r || typeof r.updatedAt !== 'string') return null;
+  const o = { id: r.id, updatedAt: r.updatedAt };
+  if (r.deleted) return DATE.test(r.id) || MEAL.test(r.id) || r.id === 'goal' ? { ...o, deleted: true } : null;
+  if (r.id === 'goal') return num(r.start) && num(r.goal) ? { ...o, start: r.start, goal: r.goal, ...(DATE.test(r.by) ? { by: r.by } : {}) } : null;
+  if (MEAL.test(r.id)) return DATE.test(r.date) ? { ...o, date: r.date, name: String(r.name || 'Meal').slice(0, 80), p: num(r.p) || 0, f: num(r.f) || 0, c: num(r.c) || 0 } : null;
+  if (!DATE.test(r.id) || !num(r.kg)) return null;
+  return { ...o, kg: r.kg, ...(num(r.waist) ? { waist: r.waist } : {}) };
+}
+async function put(r) {
+  const prev = recs[r.id]?.updatedAt || '';
+  let now = new Date().toISOString();
+  if (now <= prev) now = new Date(Date.parse(prev) + 1).toISOString();
+  recs[r.id] = { ...r, updatedAt: now };
+  if (demo) return;
+  await setKV('recs', recs);
+  syncSoon();
+}
+const entries = () => Object.values(recs).filter(r => DATE.test(r.id) && !r.deleted).sort((a, b) => a.id < b.id ? -1 : 1);
+const meals = () => Object.values(recs).filter(r => MEAL.test(r.id) && !r.deleted).sort((a, b) => a.date + a.id < b.date + b.id ? -1 : 1);
+const sum = ms => ms.reduce((t, m) => ({ p: t.p + m.p, f: t.f + m.f, c: t.c + m.c }), { p: 0, f: 0, c: 0 });
+// Energy in kilojoules from the standard factors: protein 17, fat 37, carbohydrate 17 kJ per gram.
+const kj = t => Math.round(17 * t.p + 37 * t.f + 17 * t.c);
+const goalRec = () => recs.goal && !recs.goal.deleted ? recs.goal : null;
+
+/* ---------- Dates, numbers ---------- */
+const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const today = () => iso(new Date());
+const dayNo = s => Date.UTC(+s.slice(0, 4), s.slice(5, 7) - 1, +s.slice(8)) / 864e5;
+const fmtDay = (n, o) => new Date(n * 864e5).toLocaleDateString('en-AU', { timeZone: 'UTC', ...o });
+const fmt = (s, year) => s === today() ? 'Today' : fmtDay(dayNo(s), { weekday: 'short', day: 'numeric', month: 'short', ...(year || s.slice(0, 4) !== today().slice(0, 4) ? { year: 'numeric' } : {}) });
+const k1 = x => (Math.round(x * 10) / 10).toFixed(1);
+const parse = s => { const x = parseFloat(String(s).trim().replace(',', '.')); return isFinite(x) ? Math.round(x * 100) / 100 : null; };
+
+/* ---------- Trend ----------
+   Smoothed weight: each reading moves the trend part of the way, more after a gap.
+   Pace: straight-line fit through the last 28 days of readings. */
+function withTrend(es) {
+  let t = null, last = null;
+  return es.map(e => {
+    const d = dayNo(e.id);
+    t = t === null ? e.kg : t + (1 - Math.pow(0.88, d - last)) * (e.kg - t);
+    last = d;
+    return { ...e, d, t };
+  });
+}
+function pace(es) {
+  if (!es.length) return null;
+  const end = es.at(-1).d, p = es.filter(e => e.d > end - 28);
+  if (p.length < 4 || end - p[0].d < 10) return null;
+  const mx = p.reduce((s, e) => s + e.d, 0) / p.length, my = p.reduce((s, e) => s + e.kg, 0) / p.length;
+  let a = 0, b = 0;
+  for (const e of p) { a += (e.d - mx) * (e.kg - my); b += (e.d - mx) ** 2; }
+  return a / b * 7;
+}
+
+/* ---------- Home ---------- */
+let range = 90, showAll = false, page = 'home';
+function dial(g, now) {
+  const W = 340, a = 12, b = W - 12, span = g.goal - g.start;
+  const f = Math.max(0, Math.min(1, (now - g.start) / span)), x = a + f * (b - a);
+  const kg = Math.abs(span), step = kg <= 14 ? 0.5 : kg <= 30 ? 1 : 2;
+  let s = '';
+  for (let i = 0, n = Math.floor(kg / step + 1e-6); i <= n; i++) {
+    const p = a + i * step / kg * (b - a), big = i % (step === .5 ? 2 : 5) === 0;
+    s += `<path d="M${p.toFixed(1)} 34V${big ? 20 : 26}" stroke="var(--${p <= x + .1 ? 'brand' : 'muted'})" stroke-width="${big ? 2 : 1.3}" opacity="${p <= x + .1 ? 1 : .55}"/>`;
+  }
+  return `<svg class="dial" viewBox="0 0 ${W} 58" role="img" aria-label="${Math.round(f * 100)} per cent of the way from ${k1(g.start)} to ${k1(g.goal)} kilograms">
+   ${s}<path d="M${x} 38V10" stroke="var(--needle)" stroke-width="3" stroke-linecap="round"/><path d="M${x - 6} 4h12l-6 9z" fill="var(--needle)"/>
+   <g font-size="13" fill="var(--muted)"><text x="${a - 8}" y="54">Start ${k1(g.start)}</text><text x="${b + 8}" y="54" text-anchor="end">Goal ${k1(g.goal)}</text></g></svg>`;
+}
+function home() {
+  const es = withTrend(entries()), g = goalRec();
+  $('#title').textContent = demo ? 'Sample data' : 'Weight';
+  $('#back').hidden = !demo; $('#cog').hidden = demo; $('#add').hidden = false;
+  if (!es.length) {
+    view.innerHTML = `<section class="card"><h2>Start with today's weight</h2>
+      <p>Weigh yourself at about the same time each day, such as in the morning before breakfast. The app draws a smooth trend through the daily ups and downs.</p>
+      <button class="btn alt" id="demo">Look around with sample data</button></section>
+      <section class="card"><h2>Already using this on another device?</h2><p>Connect Dropbox in Settings to bring your records here.</p><button class="text" id="toSet">Open Settings</button></section>${foodCard()}`;
+    bindFood();
+    $('#demo').onclick = startDemo; $('#toSet').onclick = () => { location.hash = 'settings'; };
+    return;
+  }
+  const l = es.at(-1), p = pace(es);
+  let goalHtml;
+  if (g) {
+    const down = g.goal < g.start, done = down ? l.t <= g.goal : l.t >= g.goal, moved = l.t - g.start;
+    const left = Math.abs(l.t - g.goal);
+    let line = done ? 'Your trend has reached your goal.' : `${Math.abs(moved) < .05 ? 'No change yet' : `${k1(Math.abs(moved))} kg ${moved < 0 ? 'lost' : 'gained'}`}, ${k1(left)} kg to go.`;
+    if (!done && p && Math.abs(p) >= .1 && (p < 0) === down) {
+      const days = left / Math.abs(p) * 7;
+      if (days < 730) line += ` At this pace you'd get there around ${fmtDay(l.d + days, { month: 'long', year: 'numeric' })}.`;
+    }
+    if (!done && g.by) {
+      const wk = (dayNo(g.by) - dayNo(today())) / 7;
+      if (wk <= 0) line += ` Your target date was ${fmt(g.by, true)}.`;
+      else {
+        const need = left / Math.max(wk, 1);
+        line += ` Reaching it by ${fmt(g.by, true)} takes about ${need < .1 ? 'less than 0.1' : k1(need)} kg a week.`;
+        if (down && need > 1.05) line += ' That is quicker than the 0.5 to 1 kg a week often suggested, so a later date may suit you better.';
+      }
+    }
+    goalHtml = dial(g, l.t) + `<p class="pace">${line}</p><button class="text" id="goal">Change goal</button>`;
+  } else goalHtml = '<p class="pace"></p><button class="btn alt" id="goal">Set a goal</button>';
+  const paceTxt = p === null ? 'Your weekly pace appears after about 10 days of readings.' : Math.abs(p) < .1 ? 'Holding steady over the past four weeks.' : `${p < 0 ? 'Losing' : 'Gaining'} about ${k1(Math.abs(p))} kg a week.`;
+  const fast = p !== null && p < -1.05 ? '<p class="note">This is quicker than the 0.5 to 1 kg a week often suggested. If it continues, or you aren\'t trying to lose this much, talk to your GP.</p>' : '';
+  const list = es.slice().reverse(), shown = showAll ? list : list.slice(0, 7);
+  view.innerHTML = `<section class="card">
+     <div class="now"><div><div class="muted small">${fmt(l.id)}</div><div class="big">${k1(l.kg)}<small>kg</small></div></div>
+     <div class="side"><span class="muted small">Trend</span><b>${k1(l.t)} kg</b></div></div>
+     ${goalHtml}<p class="note" style="color:var(--ink)">${paceTxt}</p>${fast}</section>
+   <section class="card"><div class="seg" role="group" aria-label="Chart period">${[[30, '1 month'], [90, '3 months'], [365, '1 year'], [0, 'All']].map(([n, t]) => `<button data-r="${n}" aria-pressed="${n === range}">${t}</button>`).join('')}</div>
+     <div class="read" id="read"></div><svg id="chart" height="220" role="img" aria-label="Weight over time"></svg>
+     <div class="key"><span><i style="width:18px;height:3px;background:var(--brand)"></i>Trend</span><span><i style="width:7px;height:7px;border-radius:50%;background:var(--muted)"></i>Weigh-ins</span>${g ? '<span><i style="width:18px;border-top:2px dashed var(--needle)"></i>Goal</span>' : ''}</div></section>
+   ${foodCard()}
+   <section class="card"><h2>Weigh-ins</h2><ul>${shown.map(e => `<li><button class="row" data-id="${e.id}"><span>${fmt(e.id)}</span><span class="muted small">${e.waist ? `Waist ${k1(e.waist)} cm` : ''}</span><b>${k1(e.kg)} kg</b></button></li>`).join('')}</ul>
+     ${list.length > 7 ? `<button class="text" id="more">${showAll ? 'Show fewer' : `Show all ${list.length}`}</button>` : ''}</section>`;
+  $('#goal').onclick = goalForm; bindFood();
+  view.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { range = +b.dataset.r; view.querySelectorAll('[data-r]').forEach(x => x.setAttribute('aria-pressed', x === b)); chart(es, g); });
+  view.querySelectorAll('[data-id]').forEach(b => b.onclick = () => entryForm(b.dataset.id));
+  if ($('#more')) $('#more').onclick = () => { const y = scrollY; showAll = !showAll; home(); scrollTo(0, y); };
+  chart(es, g);
+}
+
+function chart(es, g) {
+  const el = $('#chart'), W = el.clientWidth || 320, H = 220, L = 34, R = 8, T = 10, B = 24;
+  el.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const end = Math.max(es.at(-1).d, dayNo(today()));
+  let from = range ? end - range : es[0].d;
+  if (from > end - 7) from = end - 7;
+  const p = es.filter(e => e.d >= from), read = $('#read');
+  if (!p.length) { el.innerHTML = `<text x="${W / 2}" y="110" text-anchor="middle" font-size="14" fill="var(--muted)">No weigh-ins in this period</text>`; read.textContent = ''; el.onpointermove = el.onpointerdown = null; return; }
+  const vals = p.flatMap(e => [e.kg, e.t]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  // Show the goal line when it is near the readings, or on the All view.
+  if (g && (range === 0 || (g.goal > lo - 4 && g.goal < hi + 4))) { lo = Math.min(lo, g.goal); hi = Math.max(hi, g.goal); }
+  if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
+  const st = [.5, 1, 2, 5, 10, 20, 50].find(s => (hi - lo) / s <= 5) || 100;
+  lo = Math.floor(lo / st) * st; hi = Math.ceil(hi / st) * st;
+  const X = d => L + (d - from) / (end - from) * (W - L - R), Y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  let s = '';
+  for (let v = lo; v <= hi + 1e-6; v += st) s += `<path d="M${L} ${Y(v)}H${W - R}" stroke="var(--line)"/><text x="${L - 7}" y="${Y(v) + 4}" text-anchor="end" font-size="12" fill="var(--muted)">${st < 1 ? v.toFixed(1) : v}</text>`;
+  const long = end - from > 200;
+  for (let i = 0; i < 4; i++) { const d = from + (end - from) * i / 3; s += `<text x="${X(d)}" y="${H - 5}" text-anchor="${i === 0 ? 'start' : i === 3 ? 'end' : 'middle'}" font-size="12" fill="var(--muted)">${fmtDay(Math.round(d), long ? { month: 'short', year: '2-digit' } : { day: 'numeric', month: 'short' })}</text>`; }
+  if (g && g.goal >= lo && g.goal <= hi) s += `<path d="M${L} ${Y(g.goal)}H${W - R}" stroke="var(--needle)" stroke-width="2" stroke-dasharray="6 5"/>`;
+  s += p.map(e => `<circle cx="${X(e.d).toFixed(1)}" cy="${Y(e.kg).toFixed(1)}" r="${p.length > 120 ? 1.6 : 2.6}" fill="var(--muted)" opacity=".6"/>`).join('');
+  s += `<path d="${p.map((e, i) => `${i ? 'L' : 'M'}${X(e.d).toFixed(1)} ${Y(e.t).toFixed(1)}`).join('')}" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><g id="cur"></g>`;
+  el.innerHTML = s;
+  const pick = e => {
+    read.innerHTML = `<span class="muted">${fmt(e.id)}</span><span>${k1(e.kg)} kg, trend ${k1(e.t)}</span>`;
+    $('#cur').innerHTML = `<circle cx="${X(e.d)}" cy="${Y(e.t)}" r="6" fill="var(--needle)" stroke="var(--card)" stroke-width="2"/>`;
+  };
+  pick(p.at(-1));
+  el.onpointerdown = el.onpointermove = ev => {
+    const x = (ev.clientX - el.getBoundingClientRect().left) * W / el.getBoundingClientRect().width;
+    pick(p.reduce((a, b) => Math.abs(X(b.d) - x) < Math.abs(X(a.d) - x) ? b : a));
+  };
+}
+
+/* ---------- Food diary ---------- */
+let foodDay = null;
+const g0 = x => String(Math.round(x));
+const macros = t => `<div class="mac"><div><b>${g0(t.p)} g</b>Protein</div><div><b>${g0(t.f)} g</b>Fat</div><div><b>${g0(t.c)} g</b>Carbs</div><div><b>${kj(t).toLocaleString('en-AU')}</b>kJ</div></div>`;
+function foodCard() {
+  const ms = meals().filter(m => m.date === today());
+  return `<section class="card"><h2>Food today</h2>${ms.length ? macros(sum(ms)) : '<p class="muted">No meals recorded today.</p>'}
+    <div class="btns" style="margin:12px 0 0"><button class="btn alt" id="addMeal">Add meal</button><button class="btn alt" id="toFood">Food diary</button></div></section>`;
+}
+function bindFood() { $('#addMeal').onclick = () => mealForm(null, today()); $('#toFood').onclick = () => { foodDay = today(); location.hash = 'food'; }; }
+function food() {
+  foodDay ||= today();
+  $('#title').textContent = 'Food diary'; $('#back').hidden = false; $('#cog').hidden = true; $('#add').hidden = false;
+  const all = meals(), ms = all.filter(m => m.date === foodDay), n = dayNo(foodDay);
+  const wk = all.filter(m => dayNo(m.date) > n - 7 && m.date <= foodDay), days = new Set(wk.map(m => m.date)).size;
+  const avg = sum(wk); for (const k in avg) avg[k] /= days || 1;
+  view.innerHTML = `<section class="card"><div class="day"><button class="ib" id="prev" aria-label="Previous day"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h2>${fmt(foodDay)}</h2>
+     <button class="ib" id="next" aria-label="Next day" ${foodDay >= today() ? 'disabled style="opacity:.3"' : ''}><svg class="i" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button></div>${macros(sum(ms))}</section>
+   <section class="card"><h2>Meals</h2>${ms.length ? `<ul>${ms.map(m => `<li><button class="row meal" data-m="${m.id}"><span>${esc(m.name)}<small>Protein ${g0(m.p)} g, fat ${g0(m.f)} g, carbs ${g0(m.c)} g</small></span><b>${kj(m).toLocaleString('en-AU')} kJ</b></button></li>`).join('')}</ul>` : '<p class="muted">Nothing recorded for this day.</p>'}</section>
+   ${days > 1 ? `<section class="card"><h2>Daily average, past 7 days</h2><p class="small muted">From the ${days} days with meals recorded</p>${macros(avg)}</section>` : ''}
+   <p class="small muted">Energy is worked out from protein, fat and carbohydrate only, so alcohol and fibre aren't counted.</p>`;
+  const go = k => { foodDay = new Date((n + k) * 864e5).toISOString().slice(0, 10); food(); };
+  $('#prev').onclick = () => go(-1); $('#next').onclick = () => go(1);
+  view.querySelectorAll('[data-m]').forEach(b => b.onclick = () => mealForm(b.dataset.m));
+}
+function mealForm(id, date) {
+  const old = id && recs[id], seen = new Map();
+  for (const m of meals().reverse()) if (!seen.has(m.name.toLowerCase()) && seen.size < 6) seen.set(m.name.toLowerCase(), m);
+  const past = [...seen.values()], v = x => old ? String(old[x]) : '';
+  const f = sheet(`<h2>${old ? 'Edit meal' : 'Add meal'}</h2>
+    ${!old && past.length ? `<p class="small muted" style="margin:0 0 6px">Repeat a recent meal</p><div class="btns">${past.map((m, i) => `<button type="button" class="btn alt chip" data-p="${i}">${esc(m.name)}</button>`).join('')}</div>` : ''}
+    <label class="f">Meal<input name="name" maxlength="80" autocomplete="off" value="${old ? esc(old.name) : ''}"></label>
+    <div class="three">${[['p', 'Protein (g)'], ['f', 'Fat (g)'], ['c', 'Carbs (g)']].map(([k, t]) => `<label class="f">${t}<input name="${k}" inputmode="decimal" autocomplete="off" value="${v(k)}"></label>`).join('')}</div>
+    <label class="f">Date<input type="date" name="date" max="${today()}" value="${old ? old.date : date || today()}"></label>
+    <p class="err" role="alert"></p>
+    <div class="btns"><button class="btn" type="submit" style="flex:1">Save</button><button class="btn alt" type="button" data-close>Cancel</button></div>
+    ${old ? '<button class="text warn" type="button" id="del">Delete this meal</button>' : ''}`, async el => {
+    const val = {};
+    for (const k of ['p', 'f', 'c']) { const t = el[k].value.trim(); val[k] = t ? parse(t) : 0; if (val[k] === null || val[k] < 0 || val[k] > 1000) return 'Enter grams as numbers, such as 32.'; }
+    if (!el.name.value.trim()) return 'Give the meal a name, such as Breakfast.';
+    if (!(val.p + val.f + val.c)) return 'Enter at least one of protein, fat or carbs.';
+    if (!DATE.test(el.date.value) || el.date.value > today()) return 'Choose today or an earlier date.';
+    // Ids start with the time, so meals list in the order they were added.
+    await put({ id: id || `meal-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8).padEnd(6, '0')}`, date: el.date.value, name: el.name.value.trim(), ...val });
+    toast('Saved');
+  });
+  f.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { const m = past[b.dataset.p]; for (const k of ['name', 'p', 'f', 'c']) f.elements[k].value = m[k]; });
+  if (old) f.querySelector('#del').onclick = async () => { await put({ id, deleted: true }); closeSheet(); toast('Deleted'); };
+}
+
+/* ---------- Forms ---------- */
+function sheet(html, submit) {
+  dlg.innerHTML = `<form novalidate>${html}</form>`;
+  const f = dlg.firstChild;
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const msg = await submit(f.elements);
+    if (msg) f.querySelector('.err').textContent = msg; else closeSheet();
+  };
+  f.querySelector('[data-close]').onclick = closeSheet;
+  dlg.showModal();
+  return f;
+}
+function closeSheet() { dlg.close(); redraw(); }
+dlg.onclick = e => { if (e.target === dlg) closeSheet(); };
+
+function entryForm(id) {
+  const old = id && recs[id], last = entries().at(-1);
+  const f = sheet(`<h2>${old ? 'Edit weigh-in' : 'Record weight'}</h2>
+    <div class="step"><button type="button" data-s="-0.1" aria-label="Less">−</button><input name="kg" inputmode="decimal" autocomplete="off" aria-label="Weight in kilograms" value="${old ? k1(old.kg) : last ? k1(last.kg) : ''}" placeholder="kg"><button type="button" data-s="0.1" aria-label="More">+</button></div>
+    <label class="f">Date<input type="date" name="date" value="${id || today()}" max="${today()}"></label>
+    <label class="f">Waist in cm (optional)<input name="waist" inputmode="decimal" autocomplete="off" value="${old?.waist ? k1(old.waist) : ''}"></label>
+    <p class="err" role="alert"></p>
+    <div class="btns"><button class="btn" type="submit" style="flex:1">Save</button><button class="btn alt" type="button" data-close>Cancel</button></div>
+    ${old ? '<button class="text warn" type="button" id="del">Delete this weigh-in</button>' : ''}`, async el => {
+    const kg = parse(el.kg.value), date = el.date.value, w = el.waist.value.trim(), waist = w ? parse(w) : null;
+    if (!(kg >= 25 && kg <= 400)) return 'Enter a weight in kilograms, such as 82.4.';
+    if (!DATE.test(date) || date > today()) return 'Choose today or an earlier date.';
+    if (w && !(waist >= 40 && waist <= 250)) return 'Enter the waist in centimetres, or leave it empty.';
+    const there = recs[date] && !recs[date].deleted;
+    if (there && date !== id && !confirm(`You already have ${k1(recs[date].kg)} kg for ${fmt(date)}. Replace it?`)) return 'Choose another date, or replace the existing weigh-in.';
+    await put({ id: date, kg, ...(waist ? { waist } : {}) });
+    if (id && id !== date) await put({ id, deleted: true });
+    toast('Saved');
+  });
+  const inp = f.elements.kg;
+  f.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { inp.value = k1((parse(inp.value) ?? 80) + +b.dataset.s); });
+  inp.onfocus = () => setTimeout(() => inp.select(), 0);
+  if (old) f.querySelector('#del').onclick = async () => { await put({ id, deleted: true }); closeSheet(); toast('Deleted'); };
+}
+function goalForm() {
+  const g = goalRec(), first = entries()[0];
+  const f = sheet(`<h2>Your goal</h2>
+    <label class="f">Starting weight (kg)<input name="start" inputmode="decimal" autocomplete="off" value="${k1(g ? g.start : first.kg)}"></label>
+    <label class="f">Goal weight (kg)<input name="goal" inputmode="decimal" autocomplete="off" value="${g ? k1(g.goal) : ''}"></label>
+    <label class="f">Target date (optional)<input type="date" name="by" min="${today()}" value="${g?.by || ''}"></label>
+    <p class="err" role="alert"></p>
+    <div class="btns"><button class="btn" type="submit" style="flex:1">Save goal</button><button class="btn alt" type="button" data-close>Cancel</button></div>
+    ${g ? '<button class="text warn" type="button" id="del">Remove goal</button>' : ''}`, async el => {
+    const start = parse(el.start.value), goal = parse(el.goal.value);
+    if (![start, goal].every(x => x >= 25 && x <= 400)) return 'Enter both weights in kilograms.';
+    if (Math.abs(start - goal) < .5) return 'Choose a goal at least 0.5 kg from your starting weight.';
+    const by = el.by.value;
+    if (by && (!DATE.test(by) || (by <= today() && by !== g?.by))) return 'Choose a target date in the future, or leave it empty.';
+    await put({ id: 'goal', start, goal, ...(by ? { by } : {}) });
+  });
+  if (g) f.querySelector('#del').onclick = async () => { await put({ id: 'goal', deleted: true }); closeSheet(); };
+}
+function toast(t) { const e = $('#toast'); e.textContent = t; e.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { e.hidden = true; }, 3000); }
+
+/* ---------- Sample data (never saved) ---------- */
+function startDemo() {
+  demo = true; recs = {};
+  const end = dayNo(today()); let r = 7; const rnd = () => (r = r * 16807 % 2147483647) / 2147483647;
+  for (let i = 150; i >= 0; i--) {
+    if (rnd() < .22) continue;
+    const s = new Date((end - i) * 864e5).toISOString().slice(0, 10), x = 150 - i;
+    recs[s] = { id: s, updatedAt: '', kg: Math.round((92.5 - x * .052 + Math.sin(x / 11) * .2 + (rnd() - .5) * 1.7) * 10) / 10, ...(x % 14 === 0 ? { waist: Math.round((103 - x * .045) * 2) / 2 } : {}) };
+  }
+  recs.goal = { id: 'goal', updatedAt: '', start: 92.5, goal: 82, by: new Date((end + 170) * 864e5).toISOString().slice(0, 10) };
+  const menu = [['Porridge and yoghurt', 24, 12, 58], ['Chicken salad wrap', 36, 16, 44], ['Salmon, rice and greens', 42, 22, 55], ['Apple and almonds', 6, 15, 24]];
+  for (let i = 0; i < 7; i++) menu.forEach(([name, p, f, c], j) => { if (i || j < 2) { const id = `meal-sample${i}${j}`; recs[id] = { id, updatedAt: '', date: new Date((end - i) * 864e5).toISOString().slice(0, 10), name, p: p + i % 3, f, c: c - i }; } });
+  home(); scrollTo(0, 0);
+}
+async function endDemo() { demo = false; recs = await getKV('recs') || {}; home(); }
+
+/* ---------- Dropbox: sign-in with PKCE, so no password or secret is held here ---------- */
+const API = 'https://api.dropboxapi.com/2/', CONTENT = 'https://content.dropboxapi.com/2/', TOKEN = 'https://api.dropboxapi.com/oauth2/token';
+let appKey = DROPBOX_APP_KEY;
+const redirectUri = () => location.origin + location.pathname;
+const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const b64 = u => btoa(String.fromCharCode(...u)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const connected = async () => !!(await getKV('tokens'))?.refresh;
+
+async function authUrl(redirect) {
+  // An unfinished sign-in is reused, so a code still works if the page reloads before it is pasted.
+  let a = await getKV('auth');
+  if (!a || a.redirect !== redirect) {
+    a = { redirect, verifier: b64(crypto.getRandomValues(new Uint8Array(48))), state: b64(crypto.getRandomValues(new Uint8Array(12))) };
+    await setKV('auth', a);
+  }
+  const ch = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(a.verifier))));
+  const q = new URLSearchParams({ client_id: appKey, response_type: 'code', code_challenge: ch, code_challenge_method: 'S256', token_access_type: 'offline', state: a.state });
+  if (redirect) q.set('redirect_uri', redirectUri());
+  return `https://www.dropbox.com/oauth2/authorize?${q}`;
+}
+async function tokenReq(p) {
+  const r = await fetch(TOKEN, { method: 'POST', body: new URLSearchParams({ client_id: appKey, ...p }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error_description || `Dropbox sign-in failed (${r.status})`);
+  const t = { access: j.access_token, refresh: j.refresh_token || (await getKV('tokens'))?.refresh, expires: Date.now() + (j.expires_in || 14400) * 1000 - 60000 };
+  await setKV('tokens', t);
+  return t;
+}
+async function finishSignIn(code, state) {
+  const a = await getKV('auth');
+  if (!a || (a.redirect && state !== a.state)) throw new Error('That sign-in has expired. Please start again.');
+  await tokenReq({ code: code.trim(), grant_type: 'authorization_code', code_verifier: a.verifier, ...(a.redirect ? { redirect_uri: redirectUri() } : {}) });
+  await delKV('auth');
+}
+async function dbx(url, headers, body) {
+  let t = await getKV('tokens');
+  if (!t?.refresh) throw new Error('Not connected to Dropbox');
+  const refresh = () => tokenReq({ grant_type: 'refresh_token', refresh_token: t.refresh });
+  if (Date.now() > t.expires) t = await refresh();
+  const go = () => fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${t.access}`, ...headers }, body });
+  let r = await go();
+  if (r.status === 401) { t = await refresh(); r = await go(); }
+  if (r.status === 429 || r.status >= 500) { await new Promise(s => setTimeout(s, 2000)); r = await go(); }
+  if (r.ok) return r;
+  const x = await r.text();
+  let m = x; try { m = JSON.parse(x).error_summary || x; } catch { /* plain text */ }
+  throw Object.assign(new Error(`Dropbox: ${m || r.status}`), { status: r.status, summary: m });
+}
+async function download(path) {
+  try {
+    const r = await dbx(CONTENT + 'files/download', { 'Dropbox-API-Arg': JSON.stringify({ path }) });
+    const text = await r.text();
+    let rev = null; try { rev = JSON.parse(r.headers.get('Dropbox-API-Result')).rev; } catch { /* hidden header */ }
+    if (!rev) rev = (await (await dbx(API + 'files/get_metadata', { 'Content-Type': 'application/json' }, JSON.stringify({ path }))).json()).rev;
+    return { text, rev };
+  } catch (e) { if (e.status === 409 && /not_found/.test(e.summary)) return null; throw e; }
+}
+const upload = (path, text, mode) => dbx(CONTENT + 'files/upload', { 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': JSON.stringify({ path, mode, mute: true }) }, text);
+
+const csv = () => ['date,weight_kg,trend_kg,waist_cm', ...withTrend(entries()).map(e => [e.id, e.kg, e.t.toFixed(2), e.waist ?? ''].join(','))].join('\n') + '\n';
+
+// Names that a spreadsheet could read as a formula get a leading apostrophe.
+const cell = t => `"${(/^[=+@-]/.test(t) ? "'" : '') + t.replace(/"/g, '""')}"`;
+const mealCsv = () => ['date,meal,protein_g,fat_g,carbohydrate_g,energy_kj', ...meals().map(m => [m.date, cell(m.name), m.p, m.f, m.c, kj(m)].join(','))].join('\n') + '\n';
+
+/* Sync: for each record the more recent change wins. */
+let running = false, again = false, timer;
+function pill(t, err) { const p = $('#pill'); p.hidden = !t; p.textContent = t || ''; p.className = 'pill' + (err ? ' err' : ''); }
+function syncSoon(ms = 1500) { clearTimeout(timer); timer = setTimeout(() => sync().catch(() => {}), ms); }
+async function sync() {
+  if (demo || !(await connected())) return;
+  if (!navigator.onLine) return pill('Offline');
+  if (running) { again = true; return; }
+  running = true; pill('Syncing');
+  try {
+    for (let i = 0; ; i++) {
+      const got = await download('/weights.json');
+      const remote = {};
+      if (got) {
+        const list = JSON.parse(got.text).records;
+        if (!Array.isArray(list)) throw new Error('weights.json in Dropbox is not in the expected format');
+        for (const x of list) { const r = clean(x); if (r) remote[r.id] = r; }
+      }
+      if (demo) return;
+      let changed = false;
+      for (const r of Object.values(remote)) if (!recs[r.id] || r.updatedAt > recs[r.id].updatedAt) { recs[r.id] = r; changed = true; }
+      if (changed) { await setKV('recs', recs); if (!dlg.open) redraw(); }
+      const stale = !got || Object.values(recs).some(r => !remote[r.id] || r.updatedAt > remote[r.id].updatedAt);
+      if (stale) {
+        try {
+          await upload('/weights.json', JSON.stringify({ format: 'weight-tracker', version: 1, records: Object.values(recs) }, null, 1), got ? { '.tag': 'update', update: got.rev } : { '.tag': 'add' });
+        } catch (e) { if (e.status === 409 && i < 3) continue; throw e; } // another device saved first: merge again
+        await upload('/weights.csv', csv(), { '.tag': 'overwrite' });
+        if (Object.keys(recs).some(k => MEAL.test(k))) await upload('/meals.csv', mealCsv(), { '.tag': 'overwrite' });
+      }
+      break;
+    }
+    await setKV('lastSync', Date.now());
+    pill('Synced');
+  } catch (e) {
+    console.error(e);
+    pill(navigator.onLine ? 'Sync failed' : 'Offline', navigator.onLine); $('#pill').title = e.message;
+    throw e;
+  } finally { running = false; if (again) { again = false; syncSoon(300); } }
+}
+$('#pill').onclick = () => sync().catch(e => toast(e.message));
+
+/* ---------- Settings ---------- */
+async function settings() {
+  $('#title').textContent = 'Settings'; $('#back').hidden = false; $('#cog').hidden = true; $('#add').hidden = true;
+  const on = await connected(), last = await getKV('lastSync'), auth = await getKV('auth'), n = entries().length;
+  let d;
+  if (!appKey) d = `<p>This copy of the app needs a Dropbox app key before it can sync. The README on GitHub has the steps.</p>
+    <p class="small muted">The redirect address for Dropbox is <code>${esc(redirectUri())}</code></p>
+    <form id="keyF"><label class="f">Dropbox app key<input name="key" autocapitalize="none" autocomplete="off" spellcheck="false"></label><button class="btn">Save key</button></form>`;
+  else if (!on) d = `<p>Your records are saved on this device. Connect Dropbox to back them up and use them on other devices.</p>
+    <div class="btns"><a class="btn" id="con" href="#" rel="noopener">Connect Dropbox</a></div>
+    <form id="codeF" ${standalone() && auth ? '' : 'hidden'}><label class="f">Code from Dropbox<input name="code" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
+    <p class="small muted">Tap Connect Dropbox and allow access. Dropbox then shows a code. Copy it and paste it here.</p><button class="btn">Finish connecting</button></form>`;
+  else d = `<p>Connected. ${last ? `Last synced ${new Date(last).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.` : ''}</p>
+    <p class="small muted">Your records are in the app's folder in Dropbox, under Apps. <code>weights.csv</code> and <code>meals.csv</code> open in R or Excel.</p>
+    <div class="btns"><button class="btn" id="now">Sync now</button><button class="btn alt" id="dis">Disconnect</button></div>`;
+  view.innerHTML = `<section class="card"><h2>Dropbox</h2>${d}</section>
+   <section class="card"><h2>Your data</h2><p>${n} weigh-in${n === 1 ? '' : 's'} and ${meals().length} meal${meals().length === 1 ? '' : 's'} on this device.</p><div class="btns"><button class="btn alt" id="dl" ${n ? '' : 'disabled'}>Weights as CSV</button><button class="btn alt" id="dlm" ${meals().length ? '' : 'disabled'}>Meals as CSV</button></div>
+   <button class="text warn" id="wipe">Remove everything from this device</button></section>
+   <section class="card"><h2>On your iPhone</h2><p>Open this page in Safari, tap Share, then Add to Home Screen.</p><p class="small muted">Version ${VERSION}. No advertising, no tracking.</p></section>`;
+  const bind = (s, ev, fn) => { const e = $(s); if (e) e[ev] = fn; };
+  bind('#keyF', 'onsubmit', async e => { e.preventDefault(); const k = e.target.elements.key.value.trim(); if (!/^[a-z0-9]{8,}$/i.test(k)) return toast('That does not look like an app key'); appKey = k; await setKV('appKey', k); settings(); });
+  if ($('#con')) {
+    // The link is prepared before the tap, because iPhone only opens a link that is ready.
+    const st = standalone(), a = $('#con');
+    authUrl(!st).then(u => { a.href = u; if (st) a.target = '_blank'; }).catch(e => toast(e.message));
+    a.onclick = e => { if (a.getAttribute('href') === '#') { e.preventDefault(); return; } if (st) $('#codeF').hidden = false; };
+  }
+  bind('#codeF', 'onsubmit', async e => { e.preventDefault(); try { await finishSignIn(e.target.elements.code.value); toast('Dropbox connected'); await sync().catch(() => {}); settings(); } catch (x) { toast(x.message); } });
+  bind('#now', 'onclick', async () => { try { await sync(); toast('Synced'); } catch (e) { toast(e.message); } settings(); });
+  bind('#dis', 'onclick', async () => {
+    if (!confirm('Stop syncing on this device? Your records stay here and in Dropbox.')) return;
+    try { await dbx(API + 'auth/token/revoke', {}); } catch { /* already signed out */ }
+    await delKV('tokens'); await delKV('lastSync'); pill(''); settings();
+  });
+  const save = (text, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' })); a.download = `${name}-${today()}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); };
+  bind('#dl', 'onclick', () => save(csv(), 'weights')); bind('#dlm', 'onclick', () => save(mealCsv(), 'meals'));
+  bind('#wipe', 'onclick', async () => {
+    if (!confirm(on ? 'Remove all records from this device and disconnect Dropbox? Anything already synced stays in Dropbox.' : 'Remove all records from this device? They are not in Dropbox, so this can\'t be undone.')) return;
+    clearTimeout(timer);
+    for (const k of ['recs', 'tokens', 'auth', 'lastSync']) await delKV(k);
+    recs = {}; pill(''); location.hash = '';
+  });
+}
+
+/* ---------- Start ---------- */
+function redraw() { if (page === 'home') home(); else if (page === 'food') food(); }
+function route() {
+  page = { '#settings': 'settings', '#food': 'food' }[location.hash] || 'home';
+  $('#addBtn').textContent = page === 'food' ? 'Add meal' : 'Record weight';
+  page === 'settings' ? settings() : redraw(); scrollTo(0, 0);
+}
+$('#cog').onclick = () => { location.hash = 'settings'; };
+$('#back').onclick = () => demo && page === 'home' ? endDemo() : (location.hash = '');
+$('#addBtn').onclick = () => page === 'food' ? mealForm(null, foodDay) : entryForm();
+addEventListener('hashchange', route);
+addEventListener('online', () => syncSoon(300));
+addEventListener('resize', () => { if (page === 'home' && !dlg.open && innerWidth !== route.w) { route.w = innerWidth; home(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!dlg.open) redraw(); syncSoon(300); } });
+(async () => {
+  route.w = innerWidth;
+  appKey = DROPBOX_APP_KEY || await getKV('appKey') || '';
+  recs = await getKV('recs') || {};
+  const q = new URLSearchParams(location.search);
+  if (q.has('code') || q.has('error')) {
+    history.replaceState(null, '', location.pathname + '#settings');
+    try { if (q.has('error')) throw new Error(q.get('error_description') || 'Dropbox was not connected'); await finishSignIn(q.get('code'), q.get('state')); toast('Dropbox connected'); }
+    catch (e) { toast(e.message); }
+  }
+  route();
+  await sync().catch(() => {});
+  if (page === 'settings') settings();
+  try { navigator.storage?.persist?.(); } catch { /* optional */ }
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Weight Tracker</title>
+<meta name="description" content="A simple weight and food tracker that saves to your own Dropbox.">
+<meta name="apple-mobile-web-app-title" content="Weight">
+<meta name="theme-color" content="#f4f7f6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1a1d" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<style>
+:root{color-scheme:light dark;
+ --bg:light-dark(#f4f7f6,#0d1a1d);--card:light-dark(#fff,#15262a);--ink:light-dark(#10292f,#e6f0ef);
+ --muted:light-dark(#546a6f,#93aaad);--line:light-dark(#d9e2e1,#28403f);--brand:light-dark(#0f5562,#7cc7cf);
+ --on-brand:light-dark(#fff,#0b1f23);--needle:light-dark(#cf3a2b,#ff8272);
+ --st:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
+header{display:flex;align-items:center;gap:8px;padding:calc(var(--st) + 10px) 16px 6px;max-width:640px;margin:auto}
+header h1{font-size:20px;margin:0;flex:1;letter-spacing:-.01em}
+.pill{border:1px solid var(--line);background:var(--card);border-radius:99px;font-size:13px;color:var(--muted);padding:0 12px;min-height:36px}
+.pill.err{color:var(--needle)}
+.ib{width:44px;height:44px;border:0;background:none;color:var(--brand);display:grid;place-items:center;border-radius:12px;padding:0}
+.ib svg{width:25px;height:25px}
+svg.i{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+main{max-width:640px;margin:auto;padding:4px 16px calc(var(--sb) + 104px)}
+.card{background:var(--card);border-radius:18px;padding:16px;margin:0 0 12px}
+.card h2{font-size:17px;margin:0 0 6px}
+p{margin:0 0 10px}.muted{color:var(--muted)}.small{font-size:14px}
+.now{display:flex;justify-content:space-between;align-items:flex-end;gap:12px}
+.big{font-size:58px;font-weight:700;letter-spacing:-.035em;line-height:1;font-variant-numeric:tabular-nums}
+.big small{font-size:20px;font-weight:600;letter-spacing:0;color:var(--muted);margin-left:4px}
+.side{text-align:right}.side b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
+.dial{display:block;width:100%;height:auto;margin:14px 0 4px;overflow:visible}
+.pace{margin:8px 0 0}
+.note{border-top:1px solid var(--line);margin:12px 0 0;padding-top:10px;font-size:14px;color:var(--muted)}
+.seg{display:grid;grid-template-columns:repeat(4,1fr);background:var(--bg);border-radius:12px;padding:3px;margin-bottom:8px}
+.seg button{border:0;background:none;border-radius:9px;min-height:40px;font-size:14px;font-weight:600;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 1px 3px #0002}
+.read{display:flex;justify-content:space-between;font-size:14px;min-height:22px;font-variant-numeric:tabular-nums}
+#chart{display:block;width:100%;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.key{display:flex;gap:16px;font-size:13px;color:var(--muted);margin-top:4px;flex-wrap:wrap}
+.key i{display:inline-block;vertical-align:middle;margin-right:6px}
+ul{list-style:none;margin:0;padding:0}
+.row{display:grid;grid-template-columns:1fr auto auto;gap:14px;align-items:center;width:100%;min-height:50px;border:0;border-top:1px solid var(--line);background:none;text-align:left;padding:6px 0;font-variant-numeric:tabular-nums}
+li:first-child .row{border-top:0}.row b{font-size:17px}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 18px;border-radius:13px;border:0;background:var(--brand);color:var(--on-brand);font-weight:650;text-decoration:none}
+.btn.alt{background:var(--bg);color:var(--ink);border:1px solid var(--line)}
+.btn[disabled]{opacity:.5}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 10px}
+.text{border:0;background:none;color:var(--brand);font-weight:600;min-height:44px;padding:0;text-align:left}
+.warn{color:var(--needle)}
+.add{position:fixed;left:0;right:0;bottom:0;padding:14px 16px calc(var(--sb) + 14px);background:linear-gradient(transparent,var(--bg) 34%);pointer-events:none}
+.add .btn{display:flex;width:100%;max-width:608px;margin:auto;min-height:54px;font-size:17px;pointer-events:auto}
+dialog{border:0;padding:0;margin:auto auto 0;width:100%;max-width:640px;border-radius:22px 22px 0 0;background:var(--card);color:var(--ink);max-height:92dvh}
+dialog::backdrop{background:#0008}
+dialog form{padding:18px 18px calc(var(--sb) + 18px)}
+dialog h2{margin:0 0 12px;font-size:20px}
+label.f{display:block;font-size:14px;font-weight:600;margin-bottom:12px}
+label.f input,.card input{display:block;width:100%;min-height:48px;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:0 12px;margin-top:4px;font-size:17px;-webkit-appearance:none;appearance:none}
+.step{display:grid;grid-template-columns:64px 1fr 64px;gap:8px;align-items:center;margin-bottom:14px}
+.step button{height:64px;border-radius:16px;border:1px solid var(--line);background:var(--bg);font-size:28px;color:var(--brand);touch-action:manipulation}
+.step input{border:0;background:none;text-align:center;font-size:44px;font-weight:700;letter-spacing:-.03em;width:100%;padding:0;border-bottom:2px solid var(--line);border-radius:0;font-variant-numeric:tabular-nums}
+.toast{position:fixed;left:50%;bottom:calc(var(--sb) + 90px);transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:12px;padding:10px 16px;font-size:15px;width:max-content;max-width:88vw;z-index:9}
+.err{color:var(--needle);font-size:14px;margin:0 0 10px}
+.mac{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;font-size:13px;color:var(--muted)}
+.mac b{display:block;font-size:20px;color:var(--ink);font-variant-numeric:tabular-nums}
+.day{display:flex;align-items:center;justify-content:space-between;margin:-8px -8px 6px}.day h2{margin:0}
+.row.meal{grid-template-columns:1fr auto;overflow-wrap:anywhere}.row small{display:block;color:var(--muted);font-size:13px}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.chip{min-height:44px;font-size:14px;padding:0 13px;max-width:100%}
+code{font-size:13px;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<header>
+ <button class="ib" id="back" aria-label="Back" hidden><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+ <h1 id="title">Weight</h1>
+ <button class="pill" id="pill" hidden></button>
+ <button class="ib" id="cog" aria-label="Settings"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg></button>
+</header>
+<main id="view"></main>
+<div class="add" id="add"><button class="btn" id="addBtn">Record weight</button></div>
+<dialog id="dlg"></dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
