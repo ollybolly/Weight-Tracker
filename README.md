@@ -48,6 +48,10 @@ Create a second Dropbox app with **Full Dropbox** access and only the `files.met
 
 Raise the version in both `config.js` and `sw.js`.
 
+### Colours
+
+The `Zissou1` palette from [karthik/wesanderson](https://github.com/karthik/wesanderson).
+
 ### Calculations
 
 - Trend: exponential smoothing with a daily factor of 0.88, adjusted for gaps between readings.

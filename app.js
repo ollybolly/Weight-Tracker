@@ -150,10 +150,11 @@ function home() {
   const paceTxt = away ? '' : p === null ? 'Your weekly pace appears after about 10 days of readings.' : Math.abs(p) < .1 ? 'Holding steady over the past four weeks.' : `${p < 0 ? 'Losing' : 'Gaining'} about ${k1(Math.abs(p))} kg a week.`;
   const fast = p !== null && p < -1.05 ? '<p class="note">This is quicker than the 0.5 to 1 kg a week often suggested. If it continues, or you aren\'t trying to lose this much, talk to your GP.</p>' : '';
   const list = es.slice().reverse(), shown = showAll ? list : list.slice(0, 7);
-  view.innerHTML = `${away ? `<section class="card"><h2>Welcome back</h2><p style="margin:0">Your last weigh-in was ${gap} days ago. Record today's weight and carry on from there. There's nothing to catch up on.</p></section>` : ''}<section class="card">
+  const back = `${away ? `<section class="card"><h2>Welcome back</h2><p style="margin:0">Your last weigh-in was ${gap} days ago. Record today's weight and carry on from there. There's nothing to catch up on.</p></section>` : ''}`;
+  view.innerHTML = `<section class="card hero">
      <div class="now"><div><div class="muted small">${fmt(l.id)}</div><div class="big">${k1(l.kg)}<small>kg</small></div></div>
      <div class="side"><span class="muted small">Trend</span><b>${k1(l.t)} kg</b></div></div>
-     ${goalHtml}${away ? '' : `<p class="note" style="color:var(--ink)">${paceTxt} ${week} weigh-in${week === 1 ? '' : 's'} in the past 7 days.</p>`}${fast}</section>
+     ${goalHtml}${away ? '' : `<p class="note" style="color:var(--ink)">${paceTxt} ${week} weigh-in${week === 1 ? '' : 's'} in the past 7 days.</p>`}${fast}</section>${back}
    ${checkCard()}
    <section class="card"><div class="seg" role="group" aria-label="Chart shows">${Object.entries(SHOW).map(([k, m]) => `<button data-k="${k}" aria-pressed="${measure === k}">${m.name}</button>`).join('')}</div>
      <div class="seg" role="group" aria-label="Chart period">${[[30, '1 month'], [90, '3 months'], [365, '1 year'], [0, 'All']].map(([n, t]) => `<button data-r="${n}" aria-pressed="${n === range}">${t}</button>`).join('')}</div>
@@ -186,8 +187,8 @@ function chart(es, g) {
     es = src.filter(x => num(x[1]) !== null).map(([id, v]) => ({ id, d: dayNo(id), kg: v, t: v })); g = null;
   }
   $('#chart').setAttribute('aria-label', `${sel.name} over time`);
-  $('#key').innerHTML = other ? '<span><i style="width:18px;height:3px;background:var(--brand)"></i>' + sel.key + '</span>'
-    : `<span><i style="width:18px;height:3px;background:var(--brand)"></i>Trend</span><span><i style="width:7px;height:7px;border-radius:50%;background:var(--muted)"></i>Weigh-ins</span>${g ? '<span><i style="width:18px;border-top:2px dashed var(--needle)"></i>Goal</span>' : ''}`;
+  $('#key').innerHTML = other ? '<span><i style="width:18px;height:3px;background:var(--series)"></i>' + sel.key + '</span>'
+    : `<span><i style="width:18px;height:3px;background:var(--series)"></i>Trend</span><span><i style="width:7px;height:7px;border-radius:50%;background:var(--dot)"></i>Weigh-ins</span>${g ? '<span><i style="width:18px;border-top:2px dashed var(--needle)"></i>Goal</span>' : ''}`;
   const el = $('#chart'), W = el.clientWidth || 320, H = 220, L = 34, R = 8, T = 10, B = 24;
   el.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const none = t => { el.innerHTML = `<text x="${W / 2}" y="110" text-anchor="middle" font-size="14" fill="var(--muted)">${t}</text>`; $('#read').textContent = ''; el.onpointermove = el.onpointerdown = null; };
@@ -210,8 +211,8 @@ function chart(es, g) {
   const long = end - from > 200;
   for (let i = 0; i < 4; i++) { const d = from + (end - from) * i / 3; s += `<text x="${X(d)}" y="${H - 5}" text-anchor="${i === 0 ? 'start' : i === 3 ? 'end' : 'middle'}" font-size="12" fill="var(--muted)">${fmtDay(Math.round(d), long ? { month: 'short', year: '2-digit' } : { day: 'numeric', month: 'short' })}</text>`; }
   if (g && g.goal >= lo && g.goal <= hi) s += `<path d="M${L} ${Y(g.goal)}H${W - R}" stroke="var(--needle)" stroke-width="2" stroke-dasharray="6 5"/>`;
-  s += p.map(e => `<circle cx="${X(e.d).toFixed(1)}" cy="${Y(e.kg).toFixed(1)}" r="${other ? 4 : p.length > 120 ? 1.6 : 2.6}" fill="var(--${other ? 'brand' : 'muted'})" opacity="${other ? 1 : .6}"/>`).join('');
-  s += `<path d="${p.map((e, i) => `${i ? 'L' : 'M'}${X(e.d).toFixed(1)} ${Y(e.t).toFixed(1)}`).join('')}" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><g id="cur"></g>`;
+  s += p.map(e => `<circle cx="${X(e.d).toFixed(1)}" cy="${Y(e.kg).toFixed(1)}" r="${other ? 4 : p.length > 120 ? 1.6 : 2.6}" fill="var(--${other ? 'series' : 'dot'})"/>`).join('');
+  s += `<path d="${p.map((e, i) => `${i ? 'L' : 'M'}${X(e.d).toFixed(1)} ${Y(e.t).toFixed(1)}`).join('')}" fill="none" stroke="var(--series)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><g id="cur"></g>`;
   el.innerHTML = s;
   const pick = e => {
     read.innerHTML = `<span class="muted">${fmt(e.id)}</span><span>${k1(e.kg)} ${unit}${other ? '' : `, trend ${k1(e.t)}`}</span>`;
