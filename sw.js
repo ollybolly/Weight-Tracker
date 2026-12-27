@@ -1,5 +1,5 @@
 // Lets the app open without a connection. Dropbox requests are never cached.
-const PREFIX = 'weight-', CACHE = PREFIX + 'v1.6.0';
+const PREFIX = 'weight-', CACHE = PREFIX + 'v1.7.0';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 // Only this app's own old caches are cleared: other apps share the same web address.
