@@ -582,31 +582,34 @@ const runCsv = () => ['date,activity,distance_km,minutes,average_heart_rate,ener
 /* Workouts sent by the iPhone Shortcut land in this folder, inside the app's own Dropbox folder.
    Once a workout is in the app and synced, its copy here is deleted. The original stays in HealthFit's iCloud folder. */
 const INBOX = '/workouts';
-let feeding = false;
-async function feed() {
-  if (demo || feeding || !navigator.onLine || !(await connected())) return { added: 0 };
-  feeding = true;
-  let added = 0, bad = 0;
-  try {
+let feeding = null;
+// A second call while one is running waits for the same answer.
+function feed() { return feeding ||= readInbox().finally(() => { feeding = null; }); }
+async function readInbox() {
+  if (demo || !navigator.onLine || !(await connected())) return { offline: !demo };
+  let added = 0, same = 0, gone = 0, bad = 0;
+  {
     const json = { 'Content-Type': 'application/json' }, files = [], skip = new Set(await getKV('feed_seen') || []), done = [];
     try {
       let j = await (await dbx(API + 'files/list_folder', json, JSON.stringify({ path: INBOX }))).json();
       for (;;) { files.push(...j.entries); if (!j.has_more) break; j = await (await dbx(API + 'files/list_folder/continue', json, JSON.stringify({ cursor: j.cursor }))).json(); }
     } catch (e) { if (!/not_found/.test(e.summary || '')) throw e; } // the folder appears with the first workout
-    for (const f of files.filter(f => f['.tag'] === 'file' && /\.fit$/i.test(f.name) && !skip.has(f.id + f.rev)).slice(0, 100)) {
+    const fit = files.filter(f => f['.tag'] === 'file' && /\.fit$/i.test(f.name));
+    bad = fit.filter(f => skip.has(f.id + f.rev)).length;
+    for (const f of fit.filter(f => !skip.has(f.id + f.rev)).slice(0, 100)) {
       const buf = await (await dbx(CONTENT + 'files/download', { 'Dropbox-API-Arg': JSON.stringify({ path: f.id }) })).arrayBuffer();
       if (demo) return { added };
       let list;
       try { list = readFit(buf); } catch (e) { console.warn(f.name, e.message); bad++; skip.add(f.id + f.rev); continue; } // left in place
-      added += await addWorkouts(list);
+      const n = await addWorkouts(list); n ? added += n : list.some(w => recs[w.id].deleted) ? gone++ : same++;
       done.push(f.id);
     }
     if (bad) await setKV('feed_seen', [...skip]);
     if (added) { toast(`${added} workout${added === 1 ? '' : 's'} added`); if (!dlg.open) redraw(); await sync(); }
     for (const path of done) await dbx(API + 'files/delete_v2', json, JSON.stringify({ path })).catch(e => { if (!/not_found/.test(e.summary || '')) throw e; });
     if (files.length) await setKV('feed_last', Date.now());
-  } finally { feeding = false; }
-  return { added, bad };
+  }
+  return { added, same, gone, bad };
 }
 
 /* Sync: for each record the more recent change wins. */
@@ -704,7 +707,11 @@ async function settings() {
 }
 
 async function checkNow() {
-  try { const r = await feed(); if (!r.added) toast(r.bad ? "A file arrived, but it isn't a workout" : 'No new workouts yet'); }
+  try {
+    const r = await feed(), l = workouts().at(-1), have = l ? ` Your latest here is ${sportName(l).toLowerCase()}, ${fmt(l.date).toLowerCase() === 'today' ? 'today' : fmt(l.date)}${l.km ? `, ${l.km.toFixed(2)} km` : ''}.` : ' There are none in the app yet.';
+    if (r.offline) toast("You're offline, or Dropbox isn't connected");
+    else if (!r.added) toast(r.gone ? 'That workout arrived, but you deleted it in the app before. To bring it back, use Add workout files.' : r.same ? `The workout that arrived was already here.${have}` : r.bad ? `${r.bad} file${r.bad === 1 ? '' : 's'} in the workouts folder couldn't be read` : `Nothing waiting in Dropbox.${have}`);
+  }
   catch (e) { toast(/missing_scope/.test(e.message) ? 'Dropbox needs one more permission. See the end of the setup page.' : e.message); }
 }
 
