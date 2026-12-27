@@ -56,6 +56,8 @@ The `Zissou1` palette from [karthik/wesanderson](https://github.com/karthik/wesa
 
 - Trend: exponential smoothing with a daily factor of 0.88, adjusted for gaps between readings.
 - Weekly pace: a straight-line fit through the last 28 days, shown once there are 4 readings over 10 days.
+- Daily deficit: a straight-line fit through the past 4 to 8 weeks of weights, at 32,200 kJ per kilogram, shown as a range of two standard errors. Food and workout energy are left out because both are too inaccurate to subtract.
+- Fitness: average heart rate in the past 4 weeks against the 8 weeks before, using runs of at least 3 km within 15 seconds per km of the same pace.
 - Sync: for each record, the more recent change is kept. Deleted records remain as markers.
 
 </details>

@@ -160,6 +160,7 @@ function home() {
      <div class="seg" role="group" aria-label="Chart period">${[[30, '1 month'], [90, '3 months'], [365, '1 year'], [0, 'All']].map(([n, t]) => `<button data-r="${n}" aria-pressed="${n === range}">${t}</button>`).join('')}</div>
      <div class="read" id="read"></div><svg id="chart" height="220" role="img" aria-label="Weight over time"></svg>
      <div class="key" id="key"></div></section>
+   ${threeCard(es, g, l.t)}
    ${foodCard()}
    ${runCard()}
    <section class="card"><h2>Weigh-ins</h2><ul>${shown.map(e => `<li><button class="row" data-id="${e.id}"><span>${fmt(e.id)}</span><span class="muted small">${e.waist ? `Waist ${k1(e.waist)} cm` : ''}</span><b>${k1(e.kg)} kg</b></button></li>`).join('')}</ul>
@@ -297,6 +298,73 @@ function checkForm() {
 }
 const checkCsv = () => ['date,action,how_last_action_went,run_km_past_7_days,other_exercise_minutes_past_7_days,vo2max', ...checks().map(c => [c.id.slice(6), cell(c.action), c.went || '', c.km ?? '', c.mins ?? '', c.vo2 ?? ''].join(','))].join('\n') + '\n';
 
+/* ---------- Effort, energy and fitness: three separate measures ----------
+   Energy: works backwards from weight. A straight line through the past 4 to 8 weeks of readings gives
+   the rate of change, and each kilogram is counted as 32,200 kJ. The range is two standard errors either way,
+   assuming at least 0.5 kg of day-to-day scatter. Food and workout records are not used. */
+const KJ_KG = 32200;
+function energy(es) {
+  const now = dayNo(today()), p = es.filter(e => e.d > now - 56);
+  if (p.length < 12 || p.at(-1).d - p[0].d < 27 || now - p.at(-1).d >= 7) return null;
+  const n = p.length, mx = p.reduce((t, e) => t + e.d, 0) / n, my = p.reduce((t, e) => t + e.kg, 0) / n;
+  let xy = 0, xx = 0, r2 = 0;
+  for (const e of p) { xy += (e.d - mx) * (e.kg - my); xx += (e.d - mx) ** 2; }
+  const b = xy / xx;
+  for (const e of p) r2 += (e.kg - my - b * (e.d - mx)) ** 2;
+  const err = 2 * Math.max(.5, Math.sqrt(r2 / (n - 2))) / Math.sqrt(xx);
+  return { lo: (-b - err) * KJ_KG, hi: (-b + err) * KJ_KG, weeks: Math.round((p.at(-1).d - p[0].d + 1) / 7) };
+}
+const kjr = x => (Math.round(Math.abs(x) / 50) * 50).toLocaleString('en-AU');
+function energyText(es, g, t) {
+  const e = energy(es);
+  if (!e) {
+    const now = dayNo(today()), first = es.find(x => x.d > now - 56), due = first ? first.d + 27 : 0;
+    return `<p class="small muted">${due > now ? `Your estimated daily deficit appears around ${fmtDay(due, { day: 'numeric', month: 'long' })}, once you have four weeks of weigh-ins.` : 'Your estimated daily deficit needs at least 12 weigh-ins spread over four weeks, with one in the past week.'}</p>`;
+  }
+  const say = e.lo > 0 ? `A deficit of roughly <b>${kjr(e.lo)} to ${kjr(e.hi)} kJ a day</b>` : e.hi < 0 ? `A surplus of roughly <b>${kjr(e.hi)} to ${kjr(e.lo)} kJ a day</b>`
+    : `Too close to call, somewhere between a <b>deficit of ${kjr(e.hi)}</b> and a <b>surplus of ${kjr(e.lo)} kJ a day</b>`;
+  const days = g && !g.keep && g.by && g.goal < t ? dayNo(g.by) - dayNo(today()) : 0;
+  return `<p>${say}, over the past ${e.weeks} weeks.${days > 0 ? ` Your goal needs about ${kjr((t - g.goal) * KJ_KG / days)}.` : ''}</p>
+    <p class="small muted">Worked out from your weight, so it already includes your food and exercise.${es.at(-1).d - es[0].d < 70 ? ' The first weeks can look better than they are, because some of the loss is water.' : ''}</p>`;
+}
+const paceOf = r => r.sec / r.km;
+const steady = () => workouts().filter(r => r.sport === 1 && r.hr && r.km >= 3);
+const avgHr = rs => rs.reduce((t, r) => t + r.hr, 0) / rs.length;
+// Heart rate now and earlier, using only runs within 15 seconds per kilometre of the same pace.
+function fitness() {
+  const now = dayNo(today()), rs = steady().filter(r => dayNo(r.date) > now - 84);
+  let best = null;
+  for (const c of rs) {
+    const near = rs.filter(r => Math.abs(paceOf(r) - paceOf(c)) <= 15), a = near.filter(r => dayNo(r.date) > now - 28), b = near.filter(r => dayNo(r.date) <= now - 28);
+    const score = Math.min(a.length, b.length) * 1000 + near.length;
+    if (a.length >= 3 && b.length >= 3 && (!best || score > best.score)) best = { score, pace: paceOf(c), now: avgHr(a), was: avgHr(b), n: a.length, m: b.length };
+  }
+  return best;
+}
+function fitnessText() {
+  const f = fitness();
+  if (!f) return '<p class="small muted">Your heart rate at a similar pace appears once you have three similar runs in the past four weeks, and three from the two months before.</p>';
+  const d = Math.round(f.now) - Math.round(f.was);
+  return `<p>At around ${mmss(Math.round(f.pace / 5) * 5)} per km, your heart rate averaged <b>${Math.round(f.now)} bpm</b> over the past four weeks, ${Math.abs(d) < 2 ? 'about the same as' : `<b>${Math.abs(d)} ${d < 0 ? 'lower' : 'higher'}</b> than`} in the two months before.</p>
+    <p class="small muted">From ${f.n} recent and ${f.m} earlier runs. Lower at the same pace suggests you're fitter. Heat, hills and tiredness push it up.</p>`;
+}
+function effortText() {
+  const w = pastWeek(), now = dayNo(today()), runs = workouts().filter(r => r.sport === 1), bits = [];
+  if (w.km !== '') bits.push(`<b>${k1(w.km)} km</b> run`);
+  if (w.mins !== '') bits.push(`<b>${w.mins} min</b> of other exercise`);
+  const before = runs.length && dayNo(runs[0].date) <= now - 35 ? runs.filter(r => dayNo(r.date) <= now - 7 && dayNo(r.date) > now - 35).reduce((t, r) => t + r.km, 0) / 4 : 0;
+  return bits.length ? `<p>${bits.join(' and ')} in the past 7 days.${before ? ` You averaged ${k1(before)} km a week over the four weeks before.` : ''}</p>` : '<p class="small muted">No workouts in the past 7 days.</p>';
+}
+const threeCard = (es, g, t) => `<section class="card three-way"><h2>Effort, energy and fitness</h2><h3>Effort</h3>${effortText()}<h3>Energy</h3>${energyText(es, g, t)}<h3>Fitness</h3>${fitnessText()}</section>`;
+// For one run: how its heart rate compares with earlier runs of a similar pace and length.
+function similar(r) {
+  if (r.sport !== 1 || !r.hr || r.km < 3) return '';
+  const d = dayNo(r.date), rs = steady().filter(x => +x.id.slice(4) < +r.id.slice(4) && dayNo(x.date) > d - 84 && Math.abs(paceOf(x) - paceOf(r)) <= 15 && x.km / r.km > .6 && x.km / r.km < 1.7);
+  if (!rs.length) return '<p class="small muted">No earlier runs of a similar pace and length to compare with yet.</p>';
+  const k = Math.round(r.hr - avgHr(rs));
+  return `<p class="small">Heart rate was ${Math.abs(k) < 2 ? 'about the same as' : `<b>${Math.abs(k)} bpm ${k < 0 ? 'lower' : 'higher'}</b> than`} ${rs.length === 1 ? 'your one earlier run' : `the average of your ${rs.length} earlier runs`} of a similar pace and length.</p>`;
+}
+
 /* ---------- Workouts from FIT files ---------- */
 const SPORTS = { 1: 'Run', 2: 'Ride', 4: 'Gym', 5: 'Swim', 10: 'Training', 11: 'Walk', 15: 'Row', 17: 'Hike' };
 const sportName = r => SPORTS[r.sport] || 'Workout';
@@ -365,7 +433,7 @@ function bindRuns() {
   view.querySelectorAll('[data-w]').forEach(b => b.onclick = () => {
     const r = recs[b.dataset.w], row = (k, t) => t ? `<li class="kv"><span class="muted">${k}</span><b>${t}</b></li>` : '';
     const f = sheet(`<h2>${sportName(r)}, ${fmt(r.date)}</h2><ul>${row('Distance', r.km && `${r.km.toFixed(2)} km`)}${row('Time', mmss(r.sec))}${row('Pace', r.sport === 1 && r.km && `${mmss(r.sec / r.km)} per km`)}${row('Average heart rate', r.hr && `${r.hr} bpm`)}${row('Energy', r.kj && `${r.kj.toLocaleString('en-AU')} kJ`)}</ul>
-      <p class="err"></p><div class="btns"><button class="btn" type="button" data-close style="flex:1">Close</button></div><button class="text warn" type="button" id="del">Delete this workout</button>`, () => {});
+      ${similar(r)}<p class="err"></p><div class="btns"><button class="btn" type="button" data-close style="flex:1">Close</button></div><button class="text warn" type="button" id="del">Delete this workout</button>`, () => {});
     f.querySelector('#del').onclick = async () => { await put({ id: r.id, deleted: true }); closeSheet(); toast('Deleted'); };
   });
 }
@@ -505,7 +573,7 @@ function startDemo() {
   }
   recs.goal = { id: 'goal', updatedAt: '', start: 92.5, goal: 82, by: new Date((end + 170) * 864e5).toISOString().slice(0, 10) };
   [[3, 'Walk for 20 minutes after dinner', 'partly', 45, 26.4, 42.6], [10, 'Pack lunch on work days', 'yes', 60, 22.1, 42.3], [17, 'Have protein at breakfast', 'yes', 30, 24.8, 42.4], [24, 'Pack lunch on work days', 'no', 40, 14.2, 41.9], [31, 'Swap one drink for water each day', 'yes', 45, 21.5, 41.8], [38, 'Have protein at breakfast', null, 30, 18.6, 41.4]].forEach(([n, action, went, mins, km, vo2]) => { const id = 'check-' + new Date((end - n) * 864e5).toISOString().slice(0, 10); recs[id] = { id, updatedAt: '', action, mins, km, vo2, ...(went ? { went } : {}) }; });
-  for (let i = 1; i < 75; i += i % 3 ? 2 : 3) { const x = (end - i) * 86400 - 3600, km = Math.round((5 + rnd() * 4) * 100) / 100; recs['run-' + x] = { id: 'run-' + x, updatedAt: '', date: new Date((end - i) * 864e5).toISOString().slice(0, 10), sport: 1, km, sec: Math.round(km * (330 - (75 - i) * .2 + rnd() * 12)), hr: Math.round(142 + rnd() * 8), kj: Math.round(km * 355) }; }
+  for (let i = 1; i < 75; i += i % 3 ? 2 : 3) { const x = (end - i) * 86400 - 3600, km = Math.round((5 + rnd() * 4) * 100) / 100; recs['run-' + x] = { id: 'run-' + x, updatedAt: '', date: new Date((end - i) * 864e5).toISOString().slice(0, 10), sport: 1, km, sec: Math.round(km * (330 - (75 - i) * .2 + rnd() * 12)), hr: Math.round(140 + i * .09 + rnd() * 6), kj: Math.round(km * 355) }; }
   const menu = [['Porridge and yoghurt', 24, 12, 58], ['Chicken salad wrap', 36, 16, 44], ['Salmon, rice and greens', 42, 22, 55], ['Apple and almonds', 6, 15, 24]];
   for (let i = 0; i < 7; i++) menu.forEach(([name, p, f, c], j) => { if (i || j < 2) { const id = `meal-sample${i}${j}`; recs[id] = { id, updatedAt: '', date: new Date((end - i) * 864e5).toISOString().slice(0, 10), name, p: p + i % 3, f, c: c - i }; } });
   home(); scrollTo(0, 0);
