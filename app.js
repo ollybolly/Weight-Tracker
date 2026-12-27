@@ -514,8 +514,7 @@ async function endDemo() { demo = false; recs = await getKV('recs') || {}; home(
 
 /* ---------- Dropbox: sign-in with PKCE, so no password or secret is held here ---------- */
 const API = 'https://api.dropboxapi.com/2/', CONTENT = 'https://content.dropboxapi.com/2/', TOKEN = 'https://api.dropboxapi.com/oauth2/token';
-// MAIN saves this app's own records. FEED only reads HealthFit's folder, through a separate read-only key.
-const MAIN = { k: '', key: DROPBOX_APP_KEY }, FEED = { k: 'feed_', key: HEALTHFIT_APP_KEY, scope: 'files.metadata.read files.content.read' };
+const MAIN = { k: '', key: DROPBOX_APP_KEY };
 const redirectUri = () => location.origin + location.pathname;
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const b64 = u => btoa(String.fromCharCode(...u)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -530,7 +529,6 @@ async function authUrl(redirect, c = MAIN) {
   }
   const ch = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(a.verifier))));
   const q = new URLSearchParams({ client_id: c.key, response_type: 'code', code_challenge: ch, code_challenge_method: 'S256', token_access_type: 'offline', state: a.state });
-  if (c.scope) q.set('scope', c.scope);
   if (redirect) q.set('redirect_uri', redirectUri());
   return `https://www.dropbox.com/oauth2/authorize?${q}`;
 }
@@ -581,28 +579,34 @@ const mealCsv = () => ['date,meal,protein_g,fat_g,carbohydrate_g,energy_kj', ...
 
 const runCsv = () => ['date,activity,distance_km,minutes,average_heart_rate,energy_kj', ...workouts().map(r => [r.date, sportName(r), r.km || '', (r.sec / 60).toFixed(1), r.hr ?? '', r.kj ?? ''].join(','))].join('\n') + '\n';
 
-/* HealthFit feed: look for new FIT files in its Dropbox folder. */
+/* Workouts sent by the iPhone Shortcut land in this folder, inside the app's own Dropbox folder.
+   Once a workout is in the app and synced, its copy here is deleted. The original stays in HealthFit's iCloud folder. */
+const INBOX = '/workouts';
 let feeding = false;
 async function feed() {
-  if (demo || feeding || !FEED.key || !navigator.onLine || !(await connected(FEED))) return 0;
+  if (demo || feeding || !navigator.onLine || !(await connected())) return { added: 0 };
   feeding = true;
-  let added = 0;
+  let added = 0, bad = 0;
   try {
-    const json = { 'Content-Type': 'application/json' }, files = [], seen = new Set(await getKV('feed_seen') || []);
-    let j = await (await dbx(API + 'files/list_folder', json, JSON.stringify({ path: HEALTHFIT_FOLDER, recursive: true, limit: 1000 }), FEED)).json();
-    for (;;) { files.push(...j.entries); if (!j.has_more) break; j = await (await dbx(API + 'files/list_folder/continue', json, JSON.stringify({ cursor: j.cursor }), FEED)).json(); }
-    const todo = files.filter(f => f['.tag'] === 'file' && /\.fit$/i.test(f.name) && !seen.has(f.id + f.rev)).sort((a, b) => a.name < b.name ? 1 : -1).slice(0, 150);
-    for (const f of todo) {
-      const r = await dbx(CONTENT + 'files/download', { 'Dropbox-API-Arg': JSON.stringify({ path: f.id }) }, undefined, FEED);
-      const buf = await r.arrayBuffer();
-      if (demo) return added;
-      try { added += await addWorkouts(readFit(buf)); } catch (e) { console.warn(f.name, e.message); }
-      seen.add(f.id + f.rev);
+    const json = { 'Content-Type': 'application/json' }, files = [], skip = new Set(await getKV('feed_seen') || []), done = [];
+    try {
+      let j = await (await dbx(API + 'files/list_folder', json, JSON.stringify({ path: INBOX }))).json();
+      for (;;) { files.push(...j.entries); if (!j.has_more) break; j = await (await dbx(API + 'files/list_folder/continue', json, JSON.stringify({ cursor: j.cursor }))).json(); }
+    } catch (e) { if (!/not_found/.test(e.summary || '')) throw e; } // the folder appears with the first workout
+    for (const f of files.filter(f => f['.tag'] === 'file' && /\.fit$/i.test(f.name) && !skip.has(f.id + f.rev)).slice(0, 100)) {
+      const buf = await (await dbx(CONTENT + 'files/download', { 'Dropbox-API-Arg': JSON.stringify({ path: f.id }) })).arrayBuffer();
+      if (demo) return { added };
+      let list;
+      try { list = readFit(buf); } catch (e) { console.warn(f.name, e.message); bad++; skip.add(f.id + f.rev); continue; } // left in place
+      added += await addWorkouts(list);
+      done.push(f.id);
     }
-    await setKV('feed_seen', [...seen]); await setKV('feed_last', Date.now());
-    if (added) { toast(`${added} workout${added === 1 ? '' : 's'} added from HealthFit`); if (!dlg.open) redraw(); }
+    if (bad) await setKV('feed_seen', [...skip]);
+    if (added) { toast(`${added} workout${added === 1 ? '' : 's'} added`); if (!dlg.open) redraw(); await sync(); }
+    for (const path of done) await dbx(API + 'files/delete_v2', json, JSON.stringify({ path })).catch(e => { if (!/not_found/.test(e.summary || '')) throw e; });
+    if (files.length) await setKV('feed_last', Date.now());
   } finally { feeding = false; }
-  return added;
+  return { added, bad };
 }
 
 /* Sync: for each record the more recent change wins. */
@@ -664,13 +668,9 @@ async function settings() {
   else d = `<p>Connected. ${last ? `Last synced ${new Date(last).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.` : ''}</p>
     <p class="small muted">Your records are in the app's folder in Dropbox, under Apps. The CSV files there open in R or Excel.</p>
     <div class="btns"><button class="btn" id="now">Sync now</button><button class="btn alt" id="dis">Disconnect</button></div>`;
-  let h = '';
-  if (FEED.key) {
-    const fon = await connected(FEED), fl = await getKV('feed_last'), fa = await getKV('feed_auth');
-    h = `<section class="card"><h2>HealthFit</h2>${fon ? `<p>Connected. ${fl ? `Last checked ${new Date(fl).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.` : ''}</p><p class="small muted">New workouts arrive when you open the app, once HealthFit has saved them to Dropbox.</p><div class="btns"><button class="btn" id="fnow">Check now</button><button class="btn alt" id="fdis">Disconnect</button></div>`
-      : `<p>Bring in new workouts from HealthFit's Dropbox folder. The app only reads them.</p><div class="btns"><a class="btn" id="fcon" href="#" rel="noopener">Connect HealthFit folder</a></div>
-      <form id="fcodeF" ${standalone() && fa ? '' : 'hidden'}><label class="f">Code from Dropbox<input name="code" autocapitalize="none" autocomplete="off" spellcheck="false"></label><button class="btn">Finish connecting</button></form>`}</section>`;
-  }
+  const fl = await getKV('feed_last');
+  const h = on ? `<section class="card"><h2>Automatic workouts</h2><p>An iPhone Shortcut can send your HealthFit workouts here.${fl ? ` Workouts last arrived ${new Date(fl).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.` : ''}</p>
+    <div class="btns"><button class="btn alt" id="fnow">Check for workouts</button><button class="btn alt" id="toCut">Set up the Shortcut</button></div></section>` : '';
   view.innerHTML = `<section class="card"><h2>Dropbox</h2>${d}</section>${h}
    <section class="card"><h2>Your data</h2><p>${n} weigh-in${n === 1 ? '' : 's'} and ${meals().length} meal${meals().length === 1 ? '' : 's'} on this device.</p><div class="btns"><button class="btn alt" id="dl" ${n ? '' : 'disabled'}>Weights as CSV</button><button class="btn alt" id="dlm" ${meals().length ? '' : 'disabled'}>Meals as CSV</button></div>
    <button class="text warn" id="wipe">Remove everything from this device</button></section>
@@ -683,11 +683,9 @@ async function settings() {
     authUrl(!st, c).then(u => { a.href = u; if (st) a.target = '_blank'; }).catch(e => toast(e.message));
     a.onclick = e => { if (a.getAttribute('href') === '#') { e.preventDefault(); return; } if (st) $(form).hidden = false; };
   };
-  link('#con', '#codeF', MAIN); link('#fcon', '#fcodeF', FEED);
-  const check = async () => { try { const n = await feed(); if (!n) toast('No new workouts'); } catch (e) { toast(/not_found/.test(e.message) ? 'Could not find the HealthFitExporter folder in Dropbox' : e.message); } settings(); };
-  bind('#fcodeF', 'onsubmit', async e => { e.preventDefault(); try { await finishSignIn(e.target.elements.code.value, null, FEED); } catch (x) { return toast(x.message); } await check(); });
-  bind('#fnow', 'onclick', check);
-  bind('#fdis', 'onclick', async () => { if (!confirm('Stop reading the HealthFit folder? Workouts already added stay here.')) return; try { await dbx(API + 'auth/token/revoke', {}, undefined, FEED); } catch { /* already signed out */ } for (const k of ['tokens', 'last', 'seen']) await delKV('feed_' + k); settings(); });
+  link('#con', '#codeF', MAIN);
+  bind('#fnow', 'onclick', async () => { await checkNow(); settings(); });
+  bind('#toCut', 'onclick', () => { location.hash = 'shortcut'; });
   bind('#codeF', 'onsubmit', async e => { e.preventDefault(); try { await finishSignIn(e.target.elements.code.value); toast('Dropbox connected'); await sync().catch(() => {}); settings(); } catch (x) { toast(x.message); } });
   bind('#now', 'onclick', async () => { try { await sync(); toast('Synced'); } catch (e) { toast(e.message); } settings(); });
   bind('#dis', 'onclick', async () => {
@@ -700,20 +698,61 @@ async function settings() {
   bind('#wipe', 'onclick', async () => {
     if (!confirm(on ? 'Remove all records from this device and disconnect Dropbox? Anything already synced stays in Dropbox.' : 'Remove all records from this device? They are not in Dropbox, so this can\'t be undone.')) return;
     clearTimeout(timer);
-    for (const k of ['recs', 'tokens', 'auth', 'lastSync', 'feed_tokens', 'feed_auth', 'feed_seen', 'feed_last']) await delKV(k);
+    for (const k of ['recs', 'tokens', 'auth', 'lastSync', 'feed_seen', 'feed_last']) await delKV(k);
     recs = {}; pill(''); location.hash = '';
   });
+}
+
+async function checkNow() {
+  try { const r = await feed(); if (!r.added) toast(r.bad ? "A file arrived, but it isn't a workout" : 'No new workouts yet'); }
+  catch (e) { toast(/missing_scope/.test(e.message) ? 'Dropbox needs one more permission. See the end of the setup page.' : e.message); }
+}
+
+/* ---------- Setting up the iPhone Shortcut ---------- */
+async function shortcut() {
+  $('#title').textContent = 'Set up the Shortcut'; $('#back').hidden = false; $('#cog').hidden = true; $('#add').hidden = true;
+  const key = (await getKV('tokens'))?.refresh;
+  if (!key) { view.innerHTML = '<section class="card"><p style="margin:0">Connect Dropbox in Settings first, then come back here.</p></section>'; return; }
+  const text = {
+    token: TOKEN, k1: 'grant_type', v1: 'refresh_token', k2: 'refresh_token', v2: key, k3: 'client_id', v3: MAIN.key, dict: 'access_token', ext: 'fit',
+    up: `${CONTENT}files/upload?arg=${encodeURIComponent(JSON.stringify({ path: INBOX + '/workout.fit', mode: 'add', autorename: true, mute: true }))}`,
+    h1: 'Authorization', b: 'Bearer ', h2: 'Content-Type', o: 'application/octet-stream',
+  };
+  const c = (id, label) => `<button class="copy" data-c="${id}"><span>${label || esc(text[id].trim())}</span><b>Copy</b></button>`;
+  const pair = (k, v, label) => `<div class="pair"><span class="small muted">Key</span>${c(k)}<span class="small muted">Text</span>${c(v, label)}</div>`;
+  const step = (n, title, body) => `<section class="card"><h2>${n}. ${title}</h2>${body}</section>`;
+  view.innerHTML = `<section class="card"><p>You do this once, and it takes about 15 minutes. Go back and forth between this page and Apple's Shortcuts app, copying each piece as you need it.</p>
+      <p class="small" style="margin:0"><b>Keep the finished Shortcut to yourself.</b> It holds a private key that can read and change the records in this app's Dropbox folder.</p></section>
+    ${step(1, 'Sign in to Dropbox', `<p>In Shortcuts, tap <b>+</b> and name the Shortcut <b>Send workouts</b>. Add the action <b>Get Contents of URL</b> and paste this as the URL:</p>${c('token')}
+      <p>Tap the arrow to show more. Set <b>Method</b> to <b>POST</b> and <b>Request Body</b> to <b>Form</b>. Then tap <b>Add new field</b>, <b>Text</b>, three times:</p>${pair('k1', 'v1')}${pair('k2', 'v2', 'Your private key')}${pair('k3', 'v3')}`)}
+    ${step(2, 'Pick out the pass', `<p>Add <b>Get Dictionary Value</b>. It should read "Get Value for Key in Contents of URL". Paste this as the key:</p>${c('dict')}`)}
+    ${step(3, 'Find your workouts', '<p style="margin:0">Add <b>Get Contents of Folder</b>. Tap <b>Folder</b> and choose the iCloud Drive folder that holds your <b>.fit</b> files.</p>')}
+    ${step(4, 'Keep only recent ones', `<p>Add <b>Filter Files</b>. It should filter <b>Folder Contents</b>. Tap <b>Add Filter</b> twice and set:</p><ul class="dots"><li><b>File Extension</b> is</li></ul>${c('ext')}<ul class="dots"><li><b>Creation Date</b> is in the last <b>3 days</b></li></ul>`)}
+    ${step(5, 'Go through them one by one', '<p style="margin:0">Add <b>Repeat with Each</b>. It should repeat with each item in <b>Files</b>.</p>')}
+    ${step(6, 'Send each one', `<p>Add a second <b>Get Contents of URL</b> and drag it between <b>Repeat</b> and <b>End Repeat</b>. Clear its URL box and paste this:</p>${c('up')}
+      <p>Show more, and set <b>Method</b> to <b>POST</b>. Under <b>Headers</b>, add two:</p>${pair('h1', 'b', 'Bearer, with a space after it')}
+      <p>Straight after "Bearer" and its space, insert the variable <b>Dictionary Value</b> from the bar above the keyboard.</p>${pair('h2', 'o')}
+      <p style="margin:0">Set <b>Request Body</b> to <b>File</b>, and choose <b>Repeat Item</b> as the file.</p>`)}
+    ${step(7, 'Try it', '<p>Tap the play button and allow each request. Then come back here:</p><button class="btn" id="chk">Check for workouts</button>')}
+    ${step(8, 'Make it run by itself', '<p style="margin:0">In Shortcuts, open the <b>Automation</b> tab and tap <b>+</b>. Choose <b>Time of Day</b>, pick a time after you usually exercise, and set it to <b>Daily</b> and <b>Run Immediately</b>. Then choose <b>Send workouts</b>.</p>')}
+    <section class="card"><h2>If it doesn't work</h2><ul class="dots"><li>The app says Dropbox needs one more permission: in the Dropbox App Console, open your weight tracker app, tick <code>files.metadata.read</code> under Permissions and click Submit. Then disconnect and reconnect Dropbox in Settings, and copy your private key into step 1 again.</li>
+      <li>To cut off the Shortcut, disconnect Dropbox in Settings. That also stops this device syncing until you reconnect, and the new key needs copying into step 1.</li></ul></section>`;
+  view.querySelectorAll('[data-c]').forEach(b => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(text[b.dataset.c]); } catch { return toast("Couldn't copy. Try again."); }
+    const t = b.querySelector('b'); t.textContent = 'Copied'; setTimeout(() => { t.textContent = 'Copy'; }, 1800);
+  });
+  $('#chk').onclick = checkNow;
 }
 
 /* ---------- Start ---------- */
 function redraw() { if (page === 'home') home(); else if (page === 'food') food(); }
 function route() {
-  page = { '#settings': 'settings', '#food': 'food' }[location.hash] || 'home';
+  page = { '#settings': 'settings', '#food': 'food', '#shortcut': 'shortcut' }[location.hash] || 'home';
   $('#addBtn').textContent = page === 'food' ? 'Add meal' : 'Record weight';
-  page === 'settings' ? settings() : redraw(); scrollTo(0, 0);
+  page === 'settings' ? settings() : page === 'shortcut' ? shortcut() : redraw(); scrollTo(0, 0);
 }
 $('#cog').onclick = () => { location.hash = 'settings'; };
-$('#back').onclick = () => demo && page === 'home' ? endDemo() : (location.hash = '');
+$('#back').onclick = () => demo && page === 'home' ? endDemo() : (location.hash = page === 'shortcut' ? 'settings' : '');
 $('#addBtn').onclick = () => page === 'food' ? mealForm(null, foodDay) : entryForm();
 addEventListener('hashchange', route);
 addEventListener('online', () => { syncSoon(300); feed().catch(() => {}); });
@@ -726,9 +765,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { if
   const q = new URLSearchParams(location.search);
   if (q.has('code') || q.has('error')) {
     history.replaceState(null, '', location.pathname + '#settings');
-    try { if (q.has('error')) throw new Error(q.get('error_description') || 'Dropbox was not connected'); {
-      const c = (await getKV(FEED.k + 'auth'))?.state === q.get('state') ? FEED : MAIN;
-      await finishSignIn(q.get('code'), q.get('state'), c); toast(c === FEED ? 'HealthFit folder connected' : 'Dropbox connected'); } }
+    try { if (q.has('error')) throw new Error(q.get('error_description') || 'Dropbox was not connected'); { await finishSignIn(q.get('code'), q.get('state')); toast('Dropbox connected'); } }
     catch (e) { toast(e.message); }
   }
   route();

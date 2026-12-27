@@ -18,6 +18,10 @@ A simple weight tracker for your phone. It has no advertising and no tracking, a
 2. Open it from the home screen, tap the settings button at the top right, then **Connect Dropbox**.
 3. Allow access. Dropbox shows a code. Copy it, return to the app, paste it and tap **Finish connecting**.
 
+## Bring in workouts automatically (optional)
+
+HealthFit can save workouts to iCloud Drive, and an iPhone Shortcut can send them on to the app. **Settings**, then **Set up the Shortcut** has the steps. The Shortcut uploads to the `workouts` folder inside the app's own Dropbox folder. The app reads each workout, then deletes that copy.
+
 ## Your data
 
 Your records stay on your devices and in your Dropbox, in the app's folder under `Apps`. This repository holds only the app's code.
@@ -39,10 +43,6 @@ Your records stay on your devices and in your Dropbox, in the app's folder under
 2. On **Permissions**, tick `files.content.write` and `files.content.read`, then click **Submit**.
 3. On **Settings**, add the app's exact web address under **Redirect URIs** (including capitals and the final slash), and allow public clients (PKCE).
 4. Copy the **App key** into `config.js`. The key is not a secret.
-
-### Read HealthFit's folder automatically (optional)
-
-Create a second Dropbox app with **Full Dropbox** access and only the `files.metadata.read` and `files.content.read` permissions. Use the same redirect URI and public client setting, and put its key in `HEALTHFIT_APP_KEY` in `config.js`. The app asks for those two permissions only and reads `/Apps/HealthFitExporter`.
 
 ### Updating
 
