@@ -82,7 +82,7 @@ const k1 = x => (Math.round(x * 10) / 10).toFixed(1);
 const parse = s => { const x = parseFloat(String(s).trim().replace(',', '.')); return isFinite(x) ? Math.round(x * 100) / 100 : null; };
 
 /* ---------- Trend ----------
-   Smoothed weight: each reading moves the trend part of the way, more after a gap.
+   Smoothed weight or waist: each reading moves the trend part of the way, more after a gap.
    Pace: straight-line fit through the last 28 days of readings. */
 function withTrend(es) {
   let t = null, last = null;
@@ -92,6 +92,23 @@ function withTrend(es) {
     last = d;
     return { ...e, d, t };
   });
+}
+const waistTrend = () => withTrend(waists().map(e => ({ id: e.id, kg: e.waist })));
+// Straight line through readings: change per day, and its standard error with at least "floor" of day-to-day scatter.
+function fit(p, floor) {
+  const n = p.length, mx = p.reduce((t, e) => t + e.d, 0) / n, my = p.reduce((t, e) => t + e.kg, 0) / n;
+  let xy = 0, xx = 0, r2 = 0;
+  for (const e of p) { xy += (e.d - mx) * (e.kg - my); xx += (e.d - mx) ** 2; }
+  const b = xy / xx;
+  for (const e of p) r2 += (e.kg - my - b * (e.d - mx)) ** 2;
+  return { b, se: Math.max(floor, Math.sqrt(r2 / (n - 2))) / Math.sqrt(xx) };
+}
+function waistText() {
+  const all = waistTrend(), now = dayNo(today()), p = all.filter(e => e.d > now - 56);
+  if (!all.length) return '';
+  if (p.length < 12 || p.at(-1).d - p[0].d < 27) return 'Your rate of change appears after four weeks, with at least 12 measurements.';
+  const { b, se } = fit(p, .7), weeks = Math.round((p.at(-1).d - p[0].d + 1) / 7);
+  return Math.abs(b) < 2 * se ? `No clear change over the past ${weeks} weeks.` : `${b < 0 ? 'Down' : 'Up'} about ${k1(Math.abs(b) * 28)} cm every four weeks, over the past ${weeks} weeks.`;
 }
 function pace(es) {
   if (!es.length) return null;
@@ -166,7 +183,7 @@ function home() {
    <section class="card"><div class="seg" role="group" aria-label="Chart shows">${Object.entries(SHOW).map(([k, m]) => `<button data-k="${k}" aria-pressed="${measure === k}">${m.name}</button>`).join('')}</div>
      <div class="seg" role="group" aria-label="Chart period">${[[30, '1 month'], [90, '3 months'], [365, '1 year'], [0, 'All']].map(([n, t]) => `<button data-r="${n}" aria-pressed="${n === range}">${t}</button>`).join('')}</div>
      <div class="read" id="read"></div><svg id="chart" height="220" role="img" aria-label="Weight over time"></svg>
-     <div class="key" id="key"></div><button class="btn alt" id="addWaist2" style="margin-top:12px" ${measure === 'waist' ? '' : 'hidden'}>Add waist</button></section>
+     <div class="key" id="key"></div><p class="small" id="cnote" style="margin:8px 0 0"></p><button class="btn alt" id="addWaist2" style="margin-top:12px" ${measure === 'waist' ? '' : 'hidden'}>Add waist</button></section>
    ${threeCard(es, g, l.t)}
    ${foodCard()}
    ${runCard()}
@@ -184,20 +201,22 @@ function home() {
 
 const SHOW = {
   kg: { name: 'Weight', unit: 'kg' },
-  waist: { name: 'Waist', unit: 'cm', key: 'Waist in cm', empty: 'Tap Add waist below to start' },
+  waist: { name: 'Waist', unit: 'cm', empty: 'Tap Add waist below to start' },
   km: { name: 'Running', unit: 'km', key: 'Kilometres run in each 7 days', empty: 'Add a run, or type your distance at the check-in' },
   vo2: { name: 'VO2 max', unit: 'mL/kg/min', key: 'VO2 max from your weekly check-ins', empty: 'Add your VO2 max at the weekly check-in' },
 };
-// The weight chart shows readings and their trend. The others are measured less often, so their line joins the readings.
+// Weight and waist show readings and their trend. The others are recorded less often, so their line joins the readings.
 function chart(es, g) {
-  const sel = SHOW[measure], other = measure !== 'kg', unit = sel.unit;
+  const sel = SHOW[measure], waist = measure === 'waist', other = !waist && measure !== 'kg', unit = sel.unit;
+  if (waist) { es = waistTrend(); g = null; }
   if (other) {
-    const src = measure === 'waist' ? waists().map(e => [e.id, e.waist]) : measure === 'km' ? runPoints() : checks().map(c => [c.id.slice(6), c[measure]]);
+    const src = measure === 'km' ? runPoints() : checks().map(c => [c.id.slice(6), c[measure]]);
     es = src.filter(x => num(x[1]) !== null).map(([id, v]) => ({ id, d: dayNo(id), kg: v, t: v })); g = null;
   }
   $('#chart').setAttribute('aria-label', `${sel.name} over time`);
   $('#key').innerHTML = other ? '<span><i style="width:18px;height:3px;background:var(--series)"></i>' + sel.key + '</span>'
-    : `<span><i style="width:18px;height:3px;background:var(--series)"></i>Trend</span><span><i style="width:7px;height:7px;border-radius:50%;background:var(--dot)"></i>Weigh-ins</span>${g ? '<span><i style="width:18px;border-top:2px dashed var(--needle)"></i>Goal</span>' : ''}`;
+    : `<span><i style="width:18px;height:3px;background:var(--series)"></i>Trend</span><span><i style="width:7px;height:7px;border-radius:50%;background:var(--dot)"></i>${waist ? 'Measurements' : 'Weigh-ins'}</span>${g ? '<span><i style="width:18px;border-top:2px dashed var(--needle)"></i>Goal</span>' : ''}`;
+  $('#cnote').textContent = waist ? waistText() : '';
   const el = $('#chart'), W = el.clientWidth || 320, H = 220, L = 34, R = 8, T = 10, B = 24;
   el.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const none = t => { el.innerHTML = `<text x="${W / 2}" y="110" text-anchor="middle" font-size="14" fill="var(--muted)">${t}</text>`; $('#read').textContent = ''; el.onpointermove = el.onpointerdown = null; };
@@ -206,7 +225,7 @@ function chart(es, g) {
   let from = range ? end - range : es[0].d;
   if (from > end - 7) from = end - 7;
   const p = es.filter(e => e.d >= from), read = $('#read');
-  if (!p.length) return none(other ? 'Nothing recorded in this period' : 'No weigh-ins in this period');
+  if (!p.length) return none(other || waist ? 'Nothing recorded in this period' : 'No weigh-ins in this period');
   const vals = p.flatMap(e => [e.kg, e.t]);
   let lo = Math.min(...vals), hi = Math.max(...vals);
   // Show the goal line when it is near the readings, or on the All view.
@@ -314,12 +333,7 @@ const KJ_KG = 32200;
 function energy(es) {
   const now = dayNo(today()), p = es.filter(e => e.d > now - 56);
   if (p.length < 12 || p.at(-1).d - p[0].d < 27 || now - p.at(-1).d >= 7) return null;
-  const n = p.length, mx = p.reduce((t, e) => t + e.d, 0) / n, my = p.reduce((t, e) => t + e.kg, 0) / n;
-  let xy = 0, xx = 0, r2 = 0;
-  for (const e of p) { xy += (e.d - mx) * (e.kg - my); xx += (e.d - mx) ** 2; }
-  const b = xy / xx;
-  for (const e of p) r2 += (e.kg - my - b * (e.d - mx)) ** 2;
-  const err = 2 * Math.max(.5, Math.sqrt(r2 / (n - 2))) / Math.sqrt(xx);
+  const { b, se } = fit(p, .5), err = 2 * se;
   return { lo: (-b - err) * KJ_KG, hi: (-b + err) * KJ_KG, weeks: Math.round((p.at(-1).d - p[0].d + 1) / 7) };
 }
 const kjr = x => (Math.round(Math.abs(x) / 50) * 50).toLocaleString('en-AU');
@@ -527,19 +541,23 @@ function closeSheet() { dlg.close(); redraw(); }
 dlg.onclick = e => { if (e.target === dlg) closeSheet(); };
 
 function entryForm(id) {
-  const old = id && recs[id], last = entries().at(-1);
+  const old = id && recs[id], last = entries().at(-1), lastW = waists().at(-1);
   const f = sheet(`<h2>${old ? 'Edit weigh-in' : 'Record weight'}</h2>
     <div class="step"><button type="button" data-s="-0.1" aria-label="Less">−</button><input name="kg" inputmode="decimal" autocomplete="off" aria-label="Weight in kilograms" value="${old ? k1(old.kg) : last ? k1(last.kg) : ''}" placeholder="kg"><button type="button" data-s="0.1" aria-label="More">+</button></div>
     <label class="f">Date<input type="date" name="date" value="${id || today()}" max="${today()}"></label>
+    ${old ? '' : `<label class="f">Waist in cm (optional)<input name="waist" inputmode="decimal" autocomplete="off" placeholder="${lastW ? `Last time ${k1(lastW.waist)}` : ''}"></label>`}
     <p class="err" role="alert"></p>
     <div class="btns"><button class="btn" type="submit" style="flex:1">Save</button><button class="btn alt" type="button" data-close>Cancel</button></div>
     ${old ? '<button class="text warn" type="button" id="del">Delete this weigh-in</button>' : ''}`, async el => {
-    const kg = parse(el.kg.value), date = el.date.value;
+    const kg = parse(el.kg.value), date = el.date.value, w = el.waist?.value.trim(), waist = w ? parse(w) : null;
     if (!(kg >= 25 && kg <= 400)) return 'Enter a weight in kilograms, such as 82.4.';
     if (!DATE.test(date) || date > today()) return 'Choose today or an earlier date.';
-    const there = recs[date] && !recs[date].deleted && recs[date].kg;
+    if (w && !(waist >= 40 && waist <= 250)) return 'Enter the waist in centimetres, or leave it empty.';
+    const day = recs[date] && !recs[date].deleted ? recs[date] : {}, there = day.kg;
     if (there && there !== kg && date !== id && !confirm(`You already have ${k1(recs[date].kg)} kg for ${fmt(date)}. Replace it?`)) return 'Choose another date, or replace the existing weigh-in.';
+    if (waist && day.waist && day.waist !== waist && !confirm(`You already have a waist of ${k1(day.waist)} cm for ${fmt(date)}. Replace it?`)) return 'Clear the waist box to keep the existing measurement.';
     await setPart(date, 'kg', kg);
+    if (waist) await setPart(date, 'waist', waist); // an empty box leaves any earlier waist alone
     if (id && id !== date) await setPart(id, 'kg', null);
     toast('Saved');
   });
@@ -553,7 +571,7 @@ function waistForm(id) {
   const f = sheet(`<h2>${old ? 'Edit waist' : 'Add waist'}</h2>
     <label class="f">Waist in cm<input name="waist" inputmode="decimal" autocomplete="off" value="${old ? k1(old) : ''}" placeholder="${last ? `Last time ${k1(last.waist)}` : ''}"></label>
     <label class="f">Date<input type="date" name="date" value="${id || today()}" max="${today()}"></label>
-    <p class="small muted">Measure at the same spot each time, such as level with your navel, after breathing out. Once every week or two is enough.</p>
+    <p class="small muted">Measure at the same spot each time, such as level with your navel, after breathing out.</p>
     <p class="err" role="alert"></p>
     <div class="btns"><button class="btn" type="submit" style="flex:1">Save</button><button class="btn alt" type="button" data-close>Cancel</button></div>
     ${old ? '<button class="text warn" type="button" id="del">Delete this measurement</button>' : ''}`, async el => {
@@ -595,7 +613,7 @@ function startDemo() {
   for (let i = 150; i >= 0; i--) {
     if (rnd() < .22 && i % 14) continue;
     const s = new Date((end - i) * 864e5).toISOString().slice(0, 10), x = 150 - i;
-    recs[s] = { id: s, updatedAt: '', kg: Math.round((92.5 - x * .052 + Math.sin(x / 11) * .2 + (rnd() - .5) * 1.7) * 10) / 10, ...(i % 14 === 0 ? { waist: Math.round((103 - x * .045) * 2) / 2 } : {}) };
+    recs[s] = { id: s, updatedAt: '', kg: Math.round((92.5 - x * .052 + Math.sin(x / 11) * .2 + (rnd() - .5) * 1.7) * 10) / 10, ...(i % 14 === 0 || rnd() < .8 ? { waist: Math.round((103 - x * .045 + (rnd() - .5) * 2.4) * 2) / 2 } : {}) };
   }
   recs.goal = { id: 'goal', updatedAt: '', start: 92.5, goal: 82, by: new Date((end + 170) * 864e5).toISOString().slice(0, 10) };
   [[3, 'Walk for 20 minutes after dinner', 'partly', 45, 26.4, 42.6], [10, 'Pack lunch on work days', 'yes', 60, 22.1, 42.3], [17, 'Have protein at breakfast', 'yes', 30, 24.8, 42.4], [24, 'Pack lunch on work days', 'no', 40, 14.2, 41.9], [31, 'Swap one drink for water each day', 'yes', 45, 21.5, 41.8], [38, 'Have protein at breakfast', null, 30, 18.6, 41.4]].forEach(([n, action, went, mins, km, vo2]) => { const id = 'check-' + new Date((end - n) * 864e5).toISOString().slice(0, 10); recs[id] = { id, updatedAt: '', action, mins, km, vo2, ...(went ? { went } : {}) }; });
@@ -666,8 +684,8 @@ async function download(path) {
 const upload = (path, text, mode) => dbx(CONTENT + 'files/upload', { 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': JSON.stringify({ path, mode, mute: true }) }, text);
 
 const csv = () => {
-  const trend = new Map(withTrend(entries()).map(e => [e.id, e.t.toFixed(2)])), days = new Set([...entries(), ...waists()].map(r => r.id));
-  return ['date,weight_kg,trend_kg,waist_cm', ...[...days].sort().map(d => [d, recs[d].kg ?? '', trend.get(d) ?? '', recs[d].waist ?? ''].join(','))].join('\n') + '\n';
+  const trend = new Map(withTrend(entries()).map(e => [e.id, e.t.toFixed(2)])), wt = new Map(waistTrend().map(e => [e.id, e.t.toFixed(2)])), days = new Set([...entries(), ...waists()].map(r => r.id));
+  return ['date,weight_kg,trend_kg,waist_cm,waist_trend_cm', ...[...days].sort().map(d => [d, recs[d].kg ?? '', trend.get(d) ?? '', recs[d].waist ?? '', wt.get(d) ?? ''].join(','))].join('\n') + '\n';
 };
 
 // Names that a spreadsheet could read as a formula get a leading apostrophe.
