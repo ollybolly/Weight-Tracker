@@ -1,20 +1,44 @@
 # Weight Tracker
 
-A simple weight tracker for your phone. It has no advertising and no tracking, and it saves to your own Dropbox.
+![The app in use: today's weight and goal, the weight trend, and the effort, energy and fitness measures](docs/images/hero.jpg)
 
-- Record your weight each day, with your waist and body fat at the same time or separately.
-- See a smooth trend through the daily ups and downs, for weight, waist and body fat.
-- Set a goal, with a target date if you like, and see your weekly pace.
-- Record meals with protein, fat and carbohydrate, and see daily totals.
-- Do a short weekly check-in: see your trend, say how last week's action went and choose one small thing to do next.
-- Add your weekly running distance and VO2 max at the check-in, and see them on the chart.
-- Add workouts from HealthFit's FIT files and see distance, pace and heart rate. The app keeps only the summary, never your route.
-- When you reach your goal, switch to **Keep it off** and the app watches a range of 2 kg either side.
-- Use it without reception. It syncs when you're back online.
+**Open the app:** https://ollybolly.github.io/Weight-Tracker/
+
+A simple weight and fitness tracker for your phone. It has no advertising and no tracking, and it saves to your own Dropbox. It's a web app, so there's nothing to install from the App Store, and it works without reception.
+
+To look around first, open the app and tap **Look around with sample data**. The pictures on this page use the same made-up records.
+
+## What it does
+
+### Weight, waist and body fat
+
+Record your weight each day, with waist and body fat at the same time or separately. Each has a chart with a smooth trend through the daily ups and downs, and waist and body fat show a rate of change once you have four weeks of measurements. Set a goal weight, with a target date if you like, and see your weekly pace.
+
+![Recording weight, waist and body fat, and the waist and body fat charts](docs/images/measurements.png)
+
+### Running and other workouts
+
+Add workouts from HealthFit's FIT files, by hand or automatically. See distance, pace and heart rate, and how each run compares with earlier runs of a similar pace and length. The app keeps only the summary, never your route.
+
+![Weekly running distance, the workout list and the details of one run](docs/images/training.png)
+
+### Effort, energy and fitness
+
+- **Effort:** how far you've run in the past 7 days, and time spent on other exercise.
+- **Energy:** your estimated daily deficit as a range, worked out from your weight trend. It appears after four weeks of weigh-ins.
+- **Fitness:** your heart rate at a similar pace, compared with earlier months.
+
+### Check-ins, food and keeping it off
+
+- **Weekly check-in:** see your trend, say how last week's action went and choose one small thing to do next.
+- **Food diary:** record meals with protein, fat and carbohydrate, and see daily totals and a 7-day average.
+- **Keep it off:** when you reach your goal, the app watches a range of 2 kg either side.
+
+![The weekly check-in, the food diary and the Keep it off range](docs/images/habits.png)
 
 ## Put it on your iPhone
 
-1. Open the app's address in Safari, tap **Share**, then **Add to Home Screen**.
+1. Open **https://ollybolly.github.io/Weight-Tracker/** in Safari, tap **Share**, then **Add to Home Screen**.
 2. Open it from the home screen, tap the settings button at the top right, then **Connect Dropbox**.
 3. Allow access. Dropbox shows a code. Copy it, return to the app, paste it and tap **Finish connecting**.
 
@@ -26,13 +50,15 @@ HealthFit can save workouts to iCloud Drive, and an iPhone Shortcut can send the
 
 Your records stay on your devices and in your Dropbox, in the app's folder under `Apps`. This repository holds only the app's code.
 
+The CSV files open in R or Excel.
+
 | File | Contents |
 |---|---|
 | `weights.json` | All records, used for syncing |
 | `meals.csv` | Date, meal, protein, fat, carbohydrate and energy |
 | `checkins.csv` | Weekly actions, how they went, distance run, other exercise and VO2 max |
 | `workouts.csv` | Date, activity, distance, time, heart rate and energy |
-| `weights.csv` | Date, weight, trend and waist, for R or Excel |
+| `weights.csv` | Date, weight, waist and body fat, each with its trend |
 
 <details>
 <summary>For developers</summary>
